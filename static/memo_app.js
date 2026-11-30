@@ -10,8 +10,20 @@
     const sunIcon = `☀️`;
     const moonIcon = `🌙`;
 
+    // localStorage can throw (blocked storage, private mode, strict
+    // file:// policies). The theme lookup below runs while this script
+    // is first evaluated, so an unguarded access would kill the whole
+    // app before it starts. Route every access through these helpers:
+    // a denied store just means "no remembered theme".
+    const storageGet = (key) => {
+        try { return localStorage.getItem(key); } catch (e) { return null; }
+    };
+    const storageSet = (key, value) => {
+        try { localStorage.setItem(key, value); } catch (e) { /* session-only */ }
+    };
+
     const getPreferredTheme = () => {
-        const storedTheme = localStorage.getItem('theme');
+        const storedTheme = storageGet('theme');
         if (storedTheme) {
             return storedTheme;
         }
@@ -31,7 +43,7 @@
     const toggleTheme = () => {
         const currentTheme = getPreferredTheme();
         const newTheme = currentTheme === 'dark' ? 'light' : 'dark';
-        localStorage.setItem('theme', newTheme);
+        storageSet('theme', newTheme);
         setTheme(newTheme);
     };
 
@@ -45,7 +57,7 @@
 
     // Listen for OS theme changes
     window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', (e) => {
-        if (!localStorage.getItem('theme')) {
+        if (!storageGet('theme')) {
             setTheme(e.matches ? 'dark' : 'light');
         }
     });
