@@ -413,5 +413,44 @@ class TestQuarantine:
         assert content.splitlines() == ['{"broken": ', '{"also broken": ']
 
 
+class TestWebAppStorageGuard:
+    """The web UI must survive browsers that block localStorage.
+
+    Regression: ``static/memo_app.js`` read the saved theme with a bare
+    ``localStorage.getItem`` while the script was first evaluated, so in
+    an environment where storage access throws (blocked storage,
+    private mode, strict file:// policies) the whole app died before
+    it started. Every access must go through the storageGet/storageSet
+    helpers, which treat a denied store as "no remembered value".
+    """
+
+    @staticmethod
+    def _app_js():
+        path = Path(__file__).parent.parent / "static" / "memo_app.js"
+        return path.read_text(encoding="utf-8")
+
+    def test_no_bare_localstorage_access_outside_helpers(self):
+        src = self._app_js()
+        bare = []
+        for lineno, line in enumerate(src.splitlines(), start=1):
+            if "localStorage." not in line:
+                continue
+            stripped = line.strip()
+            if stripped.startswith("//"):
+                continue
+            # The only permitted raw accesses live inside the helpers.
+            if "try { return localStorage.getItem" in line:
+                continue
+            if "try { localStorage.setItem" in line:
+                continue
+            bare.append((lineno, stripped))
+        assert bare == []
+
+    def test_theme_paths_use_the_helpers(self):
+        src = self._app_js()
+        assert "storageGet('theme')" in src
+        assert "storageSet('theme'" in src
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
