@@ -2282,12 +2282,43 @@ def import_memos(
             data = json.load(f)
             if isinstance(data, list):
                 for item in data:
-                    if "text" in item:
-                        tags = list(dict.fromkeys((item.get("tags", []) or []) + extra_tags))
-                        category = item.get("category") or default_category
-                        status = default_status or item.get("status", "active")
-                        store.add(item["text"], tags, category, item.get("links", []), status)
-                        count += 1
+                    if not isinstance(item, dict):
+                        continue
+
+                    text = item.get("text")
+                    if not isinstance(text, str):
+                        continue
+
+                    raw_tags = item.get("tags", [])
+                    if isinstance(raw_tags, str):
+                        normalized_tags = [raw_tags]
+                    elif isinstance(raw_tags, list):
+                        normalized_tags = [tag for tag in raw_tags if isinstance(tag, str)]
+                    else:
+                        normalized_tags = []
+                    tags = list(dict.fromkeys(normalized_tags + extra_tags))
+
+                    raw_links = item.get("links", [])
+                    links = (
+                        [link for link in raw_links if isinstance(link, str)]
+                        if isinstance(raw_links, list)
+                        else []
+                    )
+
+                    item_category = item.get("category")
+                    category = (
+                        item_category
+                        if isinstance(item_category, str) and item_category
+                        else default_category
+                    )
+
+                    item_status = item.get("status", "active")
+                    if not isinstance(item_status, str) or not item_status:
+                        item_status = "active"
+                    status = default_status or item_status
+
+                    store.add(text, tags, category, links, status)
+                    count += 1
 
         elif format_type == "csv":
             reader = csv.DictReader(f)

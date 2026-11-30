@@ -235,6 +235,65 @@ class TestBehaviour:
         assert count == 2
         assert len(other.list_all(limit=0)) == 2
 
+    def test_import_json_skips_malformed_entries_without_partial_import(
+        self, api_store, test_db_path
+    ):
+        payload = [
+            {"text": "valid entry before malformed entries"},
+            "a top-level string is not an entry",
+            42,
+            None,
+            {"text": 42},
+            {"text": None},
+            {"text": "valid entry after malformed entries"},
+        ]
+        import_file = test_db_path.parent / "mixed-import.json"
+        import_file.write_text(json.dumps(payload), encoding="utf-8")
+
+        count = memo_api.import_memos(api_store, str(import_file), "json")
+
+        assert count == 2
+        contents = {memo["content"] for memo in api_store.list_all(limit=0)}
+        assert contents == {
+            "valid entry before malformed entries",
+            "valid entry after malformed entries",
+        }
+
+    def test_import_json_normalizes_scalar_tags_and_invalid_field_types(
+        self, api_store, test_db_path
+    ):
+        payload = [
+            {
+                "text": "entry with scalar tags",
+                "tags": "scalar-tag",
+                "category": 42,
+                "status": None,
+                "links": "not-a-list",
+            },
+            {
+                "text": "entry with mixed tags",
+                "tags": ["keep", 42, None, "also-keep"],
+                "links": ["keep-link", 42],
+            },
+        ]
+        import_file = test_db_path.parent / "field-normalization-import.json"
+        import_file.write_text(json.dumps(payload), encoding="utf-8")
+
+        count = memo_api.import_memos(
+            api_store,
+            str(import_file),
+            "json",
+            default_category="imported",
+        )
+
+        assert count == 2
+        imported = {memo["content"]: memo for memo in api_store.list_all(limit=0)}
+        scalar = imported["entry with scalar tags"]
+        assert scalar["tags"] == ["scalar-tag"]
+        assert scalar["category"] == "imported"
+        assert scalar["status"] == "active"
+        assert imported["entry with mixed tags"]["tags"] == ["keep", "also-keep"]
+
     def test_export_formats_exist(self, api_store):
         api_store.add("Format probe memo")
         memos = api_store.list_all(limit=0)
