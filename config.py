@@ -39,7 +39,11 @@ class Config:
         if self.config_file.exists():
             try:
                 with self.config_file.open("r", encoding="utf-8") as f:
-                    return json.load(f)
+                    config_data = json.load(f)
+                if isinstance(config_data, dict):
+                    return config_data
+                logger.warning("config.json top-level value is not an object, quarantining corrupt copy")
+                self._quarantine_corrupt_config()
             except json.JSONDecodeError as exc:
                 logger.warning("Failed to parse config.json, quarantining corrupt copy: %s", exc)
                 self._quarantine_corrupt_config()
@@ -404,6 +408,10 @@ def validate_config_file(config_path: Path) -> bool:
     try:
         with config_path.open("r", encoding="utf-8") as f:
             config_data = json.load(f)
+
+        if not isinstance(config_data, dict):
+            print("Configuration validation failed: top-level JSON value must be an object")
+            return False
 
         temp_config = Config.__new__(Config)
         temp_config._config = config_data
