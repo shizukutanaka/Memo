@@ -1037,7 +1037,38 @@ class MemoStore:
             templates = None
 
         if isinstance(templates, dict):
-            return templates
+            normalized_templates = {}
+            dropped_keys = []
+
+            for key, entry in templates.items():
+                if not isinstance(entry, dict) or not isinstance(entry.get("template"), str):
+                    dropped_keys.append(key)
+                    continue
+
+                normalized_entry = dict(entry)
+                if not isinstance(normalized_entry.get("name"), str):
+                    normalized_entry["name"] = key
+                if not isinstance(normalized_entry.get("category"), str):
+                    normalized_entry["category"] = "default"
+
+                tags = normalized_entry.get("tags")
+                if isinstance(tags, list):
+                    normalized_entry["tags"] = [tag for tag in tags if isinstance(tag, str)]
+                else:
+                    normalized_entry["tags"] = []
+
+                normalized_templates[key] = normalized_entry
+
+            if dropped_keys:
+                logger = getattr(self, "logger", None)
+                if logger is not None:
+                    logger.warning(
+                        "Dropped invalid template entries from %s: %s",
+                        self.templates_file,
+                        ", ".join(str(key) for key in dropped_keys),
+                    )
+
+            return normalized_templates
 
         if content:
             timestamp = datetime.now().strftime("%Y%m%d%H%M%S")
