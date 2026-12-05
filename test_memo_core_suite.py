@@ -435,6 +435,85 @@ class TestMemoTemplate(unittest.TestCase):
         # Should handle missing variables gracefully
         self.assertIsNone(result)
 
+    def test_get_templates_returns_defaults_when_root_is_not_dict(self):
+        """Test that a non-dictionary templates root restores defaults."""
+        self.template_manager.templates_file.write_text(json.dumps(["meeting"]), encoding="utf-8")
+
+        with self.assertLogs(self.template_manager.logger, level="WARNING"):
+            templates = self.template_manager.get_templates()
+
+        self.assertEqual(templates, self.template_manager._get_default_templates())
+
+    def test_get_templates_drops_malformed_entries(self):
+        """Test that only well-formed template entries are retained."""
+        valid_template = {
+            "name": "Valid Template",
+            "template": "# Valid {title}",
+            "category": "custom",
+            "tags": ["custom"],
+        }
+        stored_templates = {
+            "valid": valid_template,
+            "string_entry": "not a dictionary",
+            "missing_template": {"name": "Missing template"},
+            "non_string_template": {"name": "Bad template", "template": ["not", "a", "string"]},
+        }
+        self.template_manager.templates_file.write_text(json.dumps(stored_templates), encoding="utf-8")
+
+        with self.assertLogs(self.template_manager.logger, level="WARNING") as logs:
+            templates = self.template_manager.get_templates()
+
+        self.assertEqual(templates, {"valid": valid_template})
+        self.assertGreaterEqual(len(logs.output), 3)
+
+    def test_valid_templates_file_is_loaded_as_is(self):
+        """Test that a valid templates file keeps its existing behavior."""
+        custom_templates = {
+            "custom": {
+                "name": "Custom Template",
+                "template": "# Custom {title}",
+                "category": "custom",
+                "tags": ["custom"],
+            }
+        }
+        self.template_manager.templates_file.write_text(json.dumps(custom_templates), encoding="utf-8")
+
+        self.assertEqual(self.template_manager.get_templates(), custom_templates)
+
+    def test_create_from_template_survives_non_dict_root(self):
+        """Test template creation after recovery from a non-dictionary root."""
+        self.template_manager.templates_file.write_text(json.dumps(["meeting"]), encoding="utf-8")
+        self.mock_storage.add_memo.return_value = True
+
+        result = self.template_manager.create_from_template(
+            "meeting",
+            {"title": "Recovered", "date": "2024-01-01", "attendees": "Alice"},
+        )
+
+        self.assertIsNotNone(result)
+        self.assertIn("Recovered", result.text)
+
+    def test_create_from_template_survives_malformed_entries(self):
+        """Test template creation when the file contains malformed entries."""
+        valid_template = {
+            "name": "Valid Template",
+            "template": "# Valid {title}",
+            "category": "custom",
+            "tags": ["custom"],
+        }
+        stored_templates = {
+            "valid": valid_template,
+            "broken": "not a dictionary",
+        }
+        self.template_manager.templates_file.write_text(json.dumps(stored_templates), encoding="utf-8")
+        self.mock_storage.add_memo.return_value = True
+
+        result = self.template_manager.create_from_template("valid", {"title": "Still works"})
+
+        self.assertIsNotNone(result)
+        self.assertIn("Still works", result.text)
+        self.assertIsNone(self.template_manager.create_from_template("broken", {}))
+
 
 class TestMemoValidator(unittest.TestCase):
     """Test memo validation functionality."""
