@@ -2399,6 +2399,8 @@ def import_memos(
 
         elif format_type == "csv":
             reader = csv.DictReader(f, strict=True)
+            previous_field_size_limit = csv.field_size_limit()
+            csv.field_size_limit(SecurityValidator.MAX_TEXT_LENGTH)
             try:
                 for row in reader:
                     source = f"CSV line {reader.line_num}"
@@ -2431,6 +2433,8 @@ def import_memos(
                     details=f"{file_path}: {exc} near line {csv_reader.line_num}",
                     suggestion="Check quoting and column structure in the CSV file",
                 ) from exc
+            finally:
+                csv.field_size_limit(previous_field_size_limit)
 
     return count
 

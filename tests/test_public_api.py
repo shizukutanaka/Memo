@@ -266,6 +266,49 @@ class TestBehaviour:
         assert count == 2
         assert comparable(other) == comparable(api_store)
 
+    def test_import_csv_round_trip_accepts_text_at_storage_maximum(
+        self, api_store, test_db_path
+    ):
+        max_length = memo.SecurityValidator.MAX_TEXT_LENGTH
+        long_text = "x" * max_length
+        api_store.add(long_text, tags=["long"], category="notes", status="active")
+
+        export_file = test_db_path.parent / "maximum-length-export.csv"
+        export_file.write_text(
+            memo_api.export_memos(api_store.list_all(limit=0), "csv"),
+            encoding="utf-8",
+        )
+
+        other = memo_api.MemoStore(data_file=test_db_path.parent / "maximum-roundtrip.db")
+        count = memo_api.import_memos(other, str(export_file), "csv")
+
+        assert count == 1
+        imported = other.list_all(limit=0)[0]
+        assert imported["content"] == long_text
+        assert imported["tags"] == ["long"]
+        assert imported["category"] == "notes"
+        assert imported["status"] == "active"
+
+    def test_import_csv_text_over_storage_maximum_raises_validation_error_with_reason(
+        self, api_store, test_db_path
+    ):
+        max_length = memo.SecurityValidator.MAX_TEXT_LENGTH
+        import_file = test_db_path.parent / "over-maximum-import.csv"
+        import_file.write_text(
+            "text,tags,category,status\n"
+            + "x" * (max_length + 1)
+            + ",,,\n",
+            encoding="utf-8",
+        )
+
+        with pytest.raises(memo_api.ValidationError) as exc_info:
+            memo_api.import_memos(api_store, str(import_file), "csv")
+
+        assert exc_info.value.message == "Invalid CSV import file"
+        assert "field larger than field limit" in exc_info.value.details
+        assert str(max_length) in exc_info.value.details
+        assert api_store.list_all(limit=0) == []
+
     def test_import_json_skips_malformed_entries_without_partial_import(
         self, api_store, test_db_path
     ):
