@@ -252,6 +252,25 @@ class TestMemoDatabase:
         assert result[0] == "ok"
 
 
+class TestMemoStoreCorruptionRecovery:
+    def test_zero_length_database_is_quarantined_before_reinitialization(
+        self, test_db_path, mock_home
+    ):
+        test_db_path.write_bytes(b"")
+
+        store = MemoStore(data_file=test_db_path)
+
+        quarantines = list(test_db_path.parent.glob(f"{test_db_path.name}.corrupt-*"))
+        assert len(quarantines) == 1
+        assert quarantines[0].read_bytes() == b""
+        assert test_db_path.exists()
+        assert test_db_path.stat().st_size > 0
+        assert store.list_all(limit=0) == []
+
+        added = store.add("memo after empty-store recovery")
+        assert store.get_by_id(added["id"]) is not None
+
+
 class TestStartupIntegrityCheck:
     """The startup integrity check must verify the real (SQLite) store.
 

@@ -171,6 +171,7 @@ class MemoStore:
         self.lock_timeout = self.config.get("limits.lock_timeout_seconds", 10.0)
         self.lock_retry_interval = self.config.get("limits.lock_retry_interval_seconds", 0.1)
         self.backup_dir.mkdir(parents=True, exist_ok=True)
+        self._quarantined_empty_db_path: Optional[Path] = None
 
         # Initialize database
         self._init_database()
@@ -181,6 +182,11 @@ class MemoStore:
         self.log_dir = self.data_dir / "logs"
         self.log_dir.mkdir(parents=True, exist_ok=True)
         self.logger = self._setup_logger()
+        if self._quarantined_empty_db_path is not None:
+            self.logger.warning(
+                "Empty memo store file was quarantined as %s and the store was reinitialized",
+                self._quarantined_empty_db_path,
+            )
 
         # Run the SQLite integrity check on startup (gated by the
         # integrity.check_on_startup config inside the method). It only
@@ -192,6 +198,12 @@ class MemoStore:
 
     def _init_database(self) -> None:
         """Initialize SQLite database with optimized schema."""
+        if self.db_path.exists() and self.db_path.stat().st_size == 0:
+            timestamp = datetime.now().strftime("%Y%m%d%H%M%S%f")
+            quarantine_path = self.db_path.with_name(f"{self.db_path.name}.corrupt-{timestamp}")
+            self.db_path.rename(quarantine_path)
+            self._quarantined_empty_db_path = quarantine_path
+
         conn = sqlite3.connect(str(self.db_path))
         # WAL mode for concurrent read/write
         conn.execute("PRAGMA journal_mode=WAL")
