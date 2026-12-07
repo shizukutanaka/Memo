@@ -2398,39 +2398,48 @@ def import_memos(
                     count += 1
 
         elif format_type == "csv":
-            reader = csv.DictReader(f, strict=True)
+            previous_field_size_limit = csv.field_size_limit()
+            csv.field_size_limit(SecurityValidator.MAX_TEXT_LENGTH)
             try:
-                for row in reader:
-                    source = f"CSV line {reader.line_num}"
-                    if None in row:
-                        log_skipped_import(source, "row has more fields than the CSV header")
-                        continue
+                reader = csv.DictReader(f, strict=True)
+                try:
+                    for row in reader:
+                        source = f"CSV line {reader.line_num}"
+                        if None in row:
+                            log_skipped_import(source, "row has more fields than the CSV header")
+                            continue
 
-                    if "text" not in row or row["text"] is None:
-                        log_skipped_import(source, "row has no text field")
-                        continue
+                        if "text" not in row or row["text"] is None:
+                            log_skipped_import(source, "row has no text field")
+                            continue
 
-                    tags = [t.strip() for t in (row.get("tags") or "").split(",") if t.strip()]
-                    tags = list(dict.fromkeys(tags + extra_tags))
-                    category = row.get("category") or default_category
-                    status = default_status or row.get("status") or "active"
-                    links = [l.strip() for l in (row.get("links") or "").split(",") if l.strip()]
-                    if add_imported_memo(
-                        source,
-                        row["text"],
-                        tags,
-                        category,
-                        links or None,
-                        status,
-                    ):
-                        count += 1
-            except csv.Error as exc:
-                csv_reader = getattr(reader, "reader", reader)
-                raise ValidationError(
-                    "Invalid CSV import file",
-                    details=f"{file_path}: {exc} near line {csv_reader.line_num}",
-                    suggestion="Check quoting and column structure in the CSV file",
-                ) from exc
+                        tags = [t.strip() for t in (row.get("tags") or "").split(",") if t.strip()]
+                        tags = list(dict.fromkeys(tags + extra_tags))
+                        category = row.get("category") or default_category
+                        status = default_status or row.get("status") or "active"
+                        links = [
+                            l.strip()
+                            for l in (row.get("links") or "").split(",")
+                            if l.strip()
+                        ]
+                        if add_imported_memo(
+                            source,
+                            row["text"],
+                            tags,
+                            category,
+                            links or None,
+                            status,
+                        ):
+                            count += 1
+                except csv.Error as exc:
+                    csv_reader = getattr(reader, "reader", reader)
+                    raise ValidationError(
+                        "Invalid CSV import file",
+                        details=f"{file_path}: {exc} near line {csv_reader.line_num}",
+                        suggestion="Check quoting and column structure in the CSV file",
+                    ) from exc
+            finally:
+                csv.field_size_limit(previous_field_size_limit)
 
     return count
 
