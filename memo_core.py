@@ -354,15 +354,15 @@ class MemoTemplate:
             return self._get_default_templates()
 
         try:
-            with open(self.templates_file, 'r', encoding='utf-8') as f:
-                loaded_templates = json.load(f)
-        except (json.JSONDecodeError, OSError) as e:
+            content = self.templates_file.read_bytes()
+            loaded_templates = json.loads(content.decode('utf-8'))
+        except (json.JSONDecodeError, UnicodeDecodeError, OSError) as e:
             self.logger.warning(f"Failed to load templates: {e}")
-            return self._get_default_templates()
+            return self._recover_corrupt_templates()
 
         if not isinstance(loaded_templates, dict):
             self.logger.warning("Templates file root is not a dictionary; restoring defaults")
-            return self._get_default_templates()
+            return self._recover_corrupt_templates()
 
         templates = {}
         for key, template in loaded_templates.items():
@@ -371,6 +371,26 @@ class MemoTemplate:
             else:
                 self.logger.warning(f"Dropping malformed template entry: {key}")
         return templates
+
+    def _recover_corrupt_templates(self) -> Dict[str, Dict[str, Any]]:
+        """Quarantine an unreadable templates file and restore defaults."""
+        try:
+            if self.templates_file.exists() and self.templates_file.stat().st_size > 0:
+                timestamp = datetime.now().strftime("%Y%m%d%H%M%S%f")
+                quarantine_file = self.templates_file.with_name(
+                    f"{self.templates_file.name}.corrupt-{timestamp}"
+                )
+                self.templates_file.rename(quarantine_file)
+                self.logger.warning(f"Quarantined corrupt templates file as {quarantine_file}")
+            else:
+                self.templates_file.unlink(missing_ok=True)
+        except OSError as e:
+            self.logger.error(f"Failed to quarantine corrupt templates file: {e}")
+            return self._get_default_templates()
+
+        defaults = self._get_default_templates()
+        self.save_templates(defaults)
+        return defaults
 
     def save_templates(self, templates: Dict[str, Dict[str, Any]]) -> bool:
         """Save templates to file."""
