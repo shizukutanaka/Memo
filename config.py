@@ -3,6 +3,7 @@
 
 import json
 import logging
+import math
 import os
 import shutil
 import tempfile
@@ -145,20 +146,30 @@ class Config:
     def _validate_config(self) -> None:
         """Validate configuration values."""
         limits = self._config.get("limits", {})
+        if not isinstance(limits, dict):
+            raise ConfigValidationError("limits must be a mapping")
 
-        max_memo_bytes = limits.get("max_memo_bytes", 0)
+        def numeric_limit(key: str) -> Union[int, float]:
+            value = limits.get(key, 0)
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise ConfigValidationError(f"limits.{key} must be a number")
+            if isinstance(value, float) and not math.isfinite(value):
+                raise ConfigValidationError(f"limits.{key} must be finite")
+            return value
+
+        max_memo_bytes = numeric_limit("max_memo_bytes")
         if max_memo_bytes < 1024 or max_memo_bytes > 100 * 1024 * 1024:
             raise ConfigValidationError("max_memo_bytes must be between 1KB and 100MB")
 
-        max_tags = limits.get("max_tags_per_memo", 0)
+        max_tags = numeric_limit("max_tags_per_memo")
         if max_tags < 1 or max_tags > 100:
             raise ConfigValidationError("max_tags_per_memo must be between 1 and 100")
 
-        lock_timeout = limits.get("lock_timeout_seconds", 0)
+        lock_timeout = numeric_limit("lock_timeout_seconds")
         if lock_timeout < 0.1 or lock_timeout > 60.0:
             raise ConfigValidationError("lock_timeout_seconds must be between 0.1 and 60.0")
 
-        lock_retry = limits.get("lock_retry_interval_seconds", 0)
+        lock_retry = numeric_limit("lock_retry_interval_seconds")
         if lock_retry < 0.01 or lock_retry > 5.0:
             raise ConfigValidationError("lock_retry_interval_seconds must be between 0.01 and 5.0")
 
