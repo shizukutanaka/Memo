@@ -235,6 +235,37 @@ class TestBehaviour:
         assert count == 2
         assert len(other.list_all(limit=0)) == 2
 
+    def test_export_import_csv_round_trip_preserves_boundary_content(
+        self, api_store, test_db_path
+    ):
+        boundary_text = 'line one, with comma\r\nline two with "quote" and 日本語 😀'
+        long_text = "x" * 100_000
+        api_store.add(
+            boundary_text,
+            tags=["boundary", "日本語"],
+            category="notes",
+            status="completed",
+        )
+        api_store.add(long_text, tags=["long"], category="notes", status="active")
+
+        export_file = test_db_path.parent / "boundary-export.csv"
+        export_file.write_text(
+            memo_api.export_memos(api_store.list_all(limit=0), "csv"),
+            encoding="utf-8",
+        )
+
+        other = memo_api.MemoStore(data_file=test_db_path.parent / "csv-roundtrip.db")
+        count = memo_api.import_memos(other, str(export_file), "csv")
+
+        def comparable(store):
+            return sorted(
+                (m["content"], tuple(m["tags"]), m["category"], m["status"])
+                for m in store.list_all(limit=0)
+            )
+
+        assert count == 2
+        assert comparable(other) == comparable(api_store)
+
     def test_import_json_skips_malformed_entries_without_partial_import(
         self, api_store, test_db_path
     ):

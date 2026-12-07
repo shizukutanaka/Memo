@@ -2332,7 +2332,7 @@ def import_memos(
             return False
         return True
 
-    with open(file_path, "r", encoding="utf-8") as f:
+    with open(file_path, "r", encoding="utf-8", newline="") as f:
         if format_type == "json":
             try:
                 data = json.load(f)
