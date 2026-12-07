@@ -355,10 +355,22 @@ class MemoTemplate:
 
         try:
             with open(self.templates_file, 'r', encoding='utf-8') as f:
-                return json.load(f)
+                loaded_templates = json.load(f)
         except (json.JSONDecodeError, OSError) as e:
             self.logger.warning(f"Failed to load templates: {e}")
             return self._get_default_templates()
+
+        if not isinstance(loaded_templates, dict):
+            self.logger.warning("Templates file root is not a dictionary; restoring defaults")
+            return self._get_default_templates()
+
+        templates = {}
+        for key, template in loaded_templates.items():
+            if isinstance(template, dict) and isinstance(template.get("template"), str):
+                templates[key] = template
+            else:
+                self.logger.warning(f"Dropping malformed template entry: {key}")
+        return templates
 
     def save_templates(self, templates: Dict[str, Dict[str, Any]]) -> bool:
         """Save templates to file."""
