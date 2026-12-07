@@ -376,37 +376,30 @@ class MemoStore:
             raise MemoValidationError("Text cannot be empty")
         return text
 
-    def add(
-        self,
-        text: str,
-        tags: Optional[List[str]] = None,
-        category: Optional[str] = None,
-        linked_memos: Optional[List[str]] = None,
-        status: Optional[str] = None,
-    ) -> Dict:
-        """Add a new memo with SQLite storage."""
-        text = self._validate_and_normalize_text(text)
-
-        # Validate and sanitize inputs if improvements available
+    def _sanitize_tags_for_write(self, tags: Optional[List[str]]) -> List[str]:
+        """Validate and normalize tags using the rules for memo write paths."""
         if IMPROVEMENTS_AVAILABLE and SecurityValidator is not None:
-            # Validate and sanitize tags
             if tags:
-                sanitized_tags = SecurityValidator.sanitize_tags(tags)
-            else:
-                sanitized_tags = []
+                return SecurityValidator.sanitize_tags(tags)
+            return []
 
-        else:
-            # Fallback to basic sanitization
-            sanitized_tags = self._sanitize_tags(tags or [])
+        return self._sanitize_tags(tags or [])
 
-        # Generate unique ID
-        memo_id = secrets.token_urlsafe(16)
-
-        # Prepare data
-        category = category or self.default_category
-        status = status or self.default_status
+    def _insert_memo_record(
+        self,
+        memo_id: str,
+        text: str,
+        sanitized_tags: List[str],
+        category: str,
+        status: str,
+        created_at: Optional[str] = None,
+        updated_at: Optional[str] = None,
+    ) -> Dict:
+        """Insert a validated memo, optionally preserving synchronized metadata."""
         tags_str = ",".join(sanitized_tags) if sanitized_tags else ""
         now = datetime.now(timezone.utc).isoformat()
+        created_at = created_at or now
+        updated_at = updated_at or now
         checksum = hashlib.sha256(text.encode("utf-8")).hexdigest()
 
         with self._acquire_lock():
@@ -421,7 +414,17 @@ class MemoStore:
                                      created_at, updated_at, checksum)
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                    (memo_id, text, category, tags_str, status, 0, now, now, checksum),
+                    (
+                        memo_id,
+                        text,
+                        category,
+                        tags_str,
+                        status,
+                        0,
+                        created_at,
+                        updated_at,
+                        checksum,
+                    ),
                 )
 
                 conn.commit()
@@ -436,8 +439,8 @@ class MemoStore:
                         "tags": sanitized_tags,
                         "status": status,
                         "priority": 0,
-                        "created_at": now,
-                        "updated_at": now,
+                        "created_at": created_at,
+                        "updated_at": updated_at,
                         "checksum": checksum,
                     }
                     cache.put(f"memo:{memo_id}", memo_data)
@@ -456,10 +459,10 @@ class MemoStore:
                     "tags": sanitized_tags,
                     "status": status,
                     "priority": 0,
-                    "created_at": now,
-                    "created": now,  # Compatibility with format_memo
-                    "updated_at": now,
-                    "timestamp": now,  # Compatibility with format_memo
+                    "created_at": created_at,
+                    "created": created_at,  # Compatibility with format_memo
+                    "updated_at": updated_at,
+                    "timestamp": created_at,  # Compatibility with format_memo
                 }
 
             except Exception as e:
@@ -469,6 +472,50 @@ class MemoStore:
                 raise
             finally:
                 conn.close()
+
+    def _add_synced_memo(
+        self,
+        memo_id: str,
+        text: str,
+        tags: Optional[List[str]] = None,
+        category: Optional[str] = None,
+        created_at: Optional[str] = None,
+        updated_at: Optional[str] = None,
+    ) -> Dict:
+        """Add a memo pulled from sync while preserving its remote identity."""
+        text = self._validate_and_normalize_text(text)
+        sanitized_tags = self._sanitize_tags_for_write(tags)
+        category = category or self.default_category
+
+        return self._insert_memo_record(
+            memo_id,
+            text,
+            sanitized_tags,
+            category,
+            self.default_status,
+            created_at,
+            updated_at,
+        )
+
+    def add(
+        self,
+        text: str,
+        tags: Optional[List[str]] = None,
+        category: Optional[str] = None,
+        linked_memos: Optional[List[str]] = None,
+        status: Optional[str] = None,
+    ) -> Dict:
+        """Add a new memo with SQLite storage."""
+        text = self._validate_and_normalize_text(text)
+        sanitized_tags = self._sanitize_tags_for_write(tags)
+
+        return self._insert_memo_record(
+            secrets.token_urlsafe(16),
+            text,
+            sanitized_tags,
+            category or self.default_category,
+            status or self.default_status,
+        )
 
     def list_all(
         self,

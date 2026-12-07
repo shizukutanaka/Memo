@@ -407,6 +407,16 @@ class CloudSyncManager:
         """Calculate checksum of content."""
         return hashlib.sha256(content.encode("utf-8")).hexdigest()
 
+    @staticmethod
+    def _iso_timestamp_or_none(value: Any) -> Optional[str]:
+        if not isinstance(value, str):
+            return None
+        try:
+            datetime.fromisoformat(value)
+        except ValueError:
+            return None
+        return value
+
     def push(self) -> Tuple[int, int]:
         """
         Push local changes to sync target.
@@ -505,10 +515,17 @@ class CloudSyncManager:
                                 updated += 1
                         else:
                             # New remote memo, import it
-                            self.store.add(
+                            self.store._add_synced_memo(
+                                memo_id,
                                 remote_memo.get("content", ""),
                                 tags=remote_memo.get("tags", []),
                                 category=remote_memo.get("category", "default"),
+                                created_at=self._iso_timestamp_or_none(
+                                    remote_memo.get("created_at")
+                                ),
+                                updated_at=self._iso_timestamp_or_none(
+                                    remote_memo.get("updated_at")
+                                ),
                             )
                             updated += 1
 
