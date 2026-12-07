@@ -235,6 +235,64 @@ class TestBehaviour:
         assert count == 2
         assert len(other.list_all(limit=0)) == 2
 
+    @pytest.mark.parametrize("fmt", ["json", "csv"])
+    def test_edited_memo_round_trip_preserves_stored_text(
+        self, api_store, test_db_path, fmt
+    ):
+        added = api_store.add("seed memo")
+        api_store.edit(added["id"], "  important memo\n")
+        stored_text = api_store.get_by_id(added["id"])["content"]
+        assert stored_text == "important memo"
+
+        export_file = test_db_path.parent / f"edited-export.{fmt}"
+        export_file.write_text(
+            memo_api.export_memos(api_store.list_all(limit=0), fmt),
+            encoding="utf-8",
+        )
+
+        other = memo_api.MemoStore(data_file=test_db_path.parent / f"edited-{fmt}.db")
+        count = memo_api.import_memos(other, str(export_file), fmt)
+
+        assert count == 1
+        assert [memo["content"] for memo in other.list_all(limit=0)] == [stored_text]
+
+    @pytest.mark.parametrize("bad_text", ["   ", "bad\x01text"])
+    def test_edit_rejects_text_that_import_would_drop(self, api_store, bad_text):
+        added = api_store.add("seed memo")
+
+        with pytest.raises(memo_api.ValidationError):
+            api_store.edit(added["id"], bad_text)
+
+        assert api_store.get_by_id(added["id"])["content"] == "seed memo"
+
+    def test_add_batch_skips_entries_that_import_would_drop(
+        self, api_store, test_db_path
+    ):
+        result = api_store.add_batch(
+            [
+                {"content": "valid batch memo"},
+                {"content": "   "},
+                {"content": "bad\x01text"},
+            ]
+        )
+
+        assert result == {"added": 1, "failed": 2}
+        assert [memo["content"] for memo in api_store.list_all(limit=0)] == [
+            "valid batch memo"
+        ]
+
+        export_file = test_db_path.parent / "batch-export.json"
+        export_file.write_text(
+            memo_api.export_memos(api_store.list_all(limit=0), "json"),
+            encoding="utf-8",
+        )
+        other = memo_api.MemoStore(data_file=test_db_path.parent / "batch-roundtrip.db")
+
+        assert memo_api.import_memos(other, str(export_file), "json") == 1
+        assert [memo["content"] for memo in other.list_all(limit=0)] == [
+            "valid batch memo"
+        ]
+
     def test_export_import_csv_round_trip_preserves_boundary_content(
         self, api_store, test_db_path
     ):

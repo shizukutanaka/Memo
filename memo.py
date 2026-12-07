@@ -358,6 +358,24 @@ class MemoStore:
         except Exception as e:
             self.logger.warning(f"Index optimization failed: {e}")
 
+    def _validate_and_normalize_text(self, text: str) -> str:
+        """Validate memo text and apply the normalization used on write paths."""
+        if IMPROVEMENTS_AVAILABLE and SecurityValidator is not None:
+            # Validate text
+            valid, error = SecurityValidator.validate_text(text)
+            if not valid:
+                raise ValidationError("Invalid memo text", details=error)
+
+            # Sanitize text
+            return SecurityValidator.sanitize_text(text)
+
+        if not isinstance(text, str):
+            raise MemoValidationError("Text must be a string")
+        text = text.strip()
+        if not text:
+            raise MemoValidationError("Text cannot be empty")
+        return text
+
     def add(
         self,
         text: str,
@@ -367,16 +385,10 @@ class MemoStore:
         status: Optional[str] = None,
     ) -> Dict:
         """Add a new memo with SQLite storage."""
+        text = self._validate_and_normalize_text(text)
+
         # Validate and sanitize inputs if improvements available
         if IMPROVEMENTS_AVAILABLE and SecurityValidator is not None:
-            # Validate text
-            valid, error = SecurityValidator.validate_text(text)
-            if not valid:
-                raise ValidationError("Invalid memo text", details=error)
-
-            # Sanitize text
-            text = SecurityValidator.sanitize_text(text)
-
             # Validate and sanitize tags
             if tags:
                 sanitized_tags = SecurityValidator.sanitize_tags(tags)
@@ -824,6 +836,8 @@ class MemoStore:
         new_status: Optional[str] = None,
     ) -> Optional[Dict]:
         """Edit an existing memo using SQLite."""
+        new_text = self._validate_and_normalize_text(new_text)
+
         try:
             conn = sqlite3.connect(str(self.db_path))
             conn.row_factory = sqlite3.Row
@@ -944,13 +958,27 @@ class MemoStore:
                 batch_data = []
                 now = datetime.now(timezone.utc).isoformat()
 
-                for memo in memos:
+                validation_errors = (MemoValidationError,)
+                if IMPROVEMENTS_AVAILABLE:
+                    validation_errors = (MemoValidationError, ValidationError)
+
+                for index, memo in enumerate(memos, 1):
                     if not isinstance(memo, dict) or "content" not in memo:
                         failed += 1
                         continue
 
                     memo_id = secrets.token_urlsafe(16)
-                    content = memo.get("content", "").strip()
+                    try:
+                        content = self._validate_and_normalize_text(memo["content"])
+                    except validation_errors as exc:
+                        failed += 1
+                        details = getattr(exc, "details", None)
+                        self.logger.warning(
+                            "Skipped invalid batch memo at entry %s: %s",
+                            index,
+                            details or exc,
+                        )
+                        continue
                     tags_str = ",".join(memo.get("tags", []))
                     category = memo.get("category", self.default_category)
                     status = memo.get("status", self.default_status)
