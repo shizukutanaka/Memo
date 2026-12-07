@@ -2308,6 +2308,11 @@ def import_memos(
     count = 0
     extra_tags = extra_tags or []
 
+    def log_skipped_import(source: str, message: str) -> None:
+        logger = getattr(store, "logger", None)
+        if logger is not None:
+            logger.warning("Skipped invalid imported memo at %s: %s", source, message)
+
     def add_imported_memo(
         source: str,
         text: str,
@@ -2319,72 +2324,99 @@ def import_memos(
         try:
             store.add(text, tags, category, links, status)
         except ValidationError as exc:
-            logger = getattr(store, "logger", None)
-            if logger is not None:
-                message = str(exc)
-                details = getattr(exc, "details", None)
-                if details:
-                    message = f"{message}: {details}"
-                logger.warning("Skipped invalid imported memo at %s: %s", source, message)
+            message = str(exc)
+            details = getattr(exc, "details", None)
+            if details:
+                message = f"{message}: {details}"
+            log_skipped_import(source, message)
             return False
         return True
 
     with open(file_path, "r", encoding="utf-8") as f:
         if format_type == "json":
-            data = json.load(f)
-            if isinstance(data, list):
-                for index, item in enumerate(data, 1):
-                    if not isinstance(item, dict):
-                        continue
+            try:
+                data = json.load(f)
+            except json.JSONDecodeError as exc:
+                raise ValidationError(
+                    "Invalid JSON import file",
+                    details=(
+                        f"{file_path}: {exc.msg} at line {exc.lineno} "
+                        f"column {exc.colno}"
+                    ),
+                    suggestion="Provide a valid JSON array of memo entries",
+                ) from exc
 
-                    text = item.get("text")
-                    if not isinstance(text, str):
-                        continue
+            if not isinstance(data, list):
+                raise ValidationError(
+                    "Invalid JSON import file",
+                    details=(
+                        f"{file_path}: top-level JSON value must be an array "
+                        f"of memo entries, got {type(data).__name__}"
+                    ),
+                    suggestion="Use a JSON array exported by memo or fix the file structure",
+                )
 
-                    raw_tags = item.get("tags", [])
-                    if isinstance(raw_tags, str):
-                        normalized_tags = [raw_tags]
-                    elif isinstance(raw_tags, list):
-                        normalized_tags = [tag for tag in raw_tags if isinstance(tag, str)]
-                    else:
-                        normalized_tags = []
-                    tags = list(dict.fromkeys(normalized_tags + extra_tags))
+            for index, item in enumerate(data, 1):
+                if not isinstance(item, dict):
+                    continue
 
-                    raw_links = item.get("links", [])
-                    links = (
-                        [link for link in raw_links if isinstance(link, str)]
-                        if isinstance(raw_links, list)
-                        else []
-                    )
+                text = item.get("text")
+                if not isinstance(text, str):
+                    continue
 
-                    item_category = item.get("category")
-                    category = (
-                        item_category
-                        if isinstance(item_category, str) and item_category
-                        else default_category
-                    )
+                raw_tags = item.get("tags", [])
+                if isinstance(raw_tags, str):
+                    normalized_tags = [raw_tags]
+                elif isinstance(raw_tags, list):
+                    normalized_tags = [tag for tag in raw_tags if isinstance(tag, str)]
+                else:
+                    normalized_tags = []
+                tags = list(dict.fromkeys(normalized_tags + extra_tags))
 
-                    item_status = item.get("status", "active")
-                    if not isinstance(item_status, str) or not item_status:
-                        item_status = "active"
-                    status = default_status or item_status
+                raw_links = item.get("links", [])
+                links = (
+                    [link for link in raw_links if isinstance(link, str)]
+                    if isinstance(raw_links, list)
+                    else []
+                )
 
-                    if add_imported_memo(
-                        f"JSON entry {index}", text, tags, category, links, status
-                    ):
-                        count += 1
+                item_category = item.get("category")
+                category = (
+                    item_category
+                    if isinstance(item_category, str) and item_category
+                    else default_category
+                )
+
+                item_status = item.get("status", "active")
+                if not isinstance(item_status, str) or not item_status:
+                    item_status = "active"
+                status = default_status or item_status
+
+                if add_imported_memo(
+                    f"JSON entry {index}", text, tags, category, links, status
+                ):
+                    count += 1
 
         elif format_type == "csv":
-            reader = csv.DictReader(f)
-            for row in reader:
-                if "text" in row:
-                    tags = [t.strip() for t in row.get("tags", "").split(",") if t.strip()]
+            reader = csv.DictReader(f, strict=True)
+            try:
+                for row in reader:
+                    source = f"CSV line {reader.line_num}"
+                    if None in row:
+                        log_skipped_import(source, "row has more fields than the CSV header")
+                        continue
+
+                    if "text" not in row or row["text"] is None:
+                        log_skipped_import(source, "row has no text field")
+                        continue
+
+                    tags = [t.strip() for t in (row.get("tags") or "").split(",") if t.strip()]
                     tags = list(dict.fromkeys(tags + extra_tags))
                     category = row.get("category") or default_category
-                    status = default_status or row.get("status", "active")
+                    status = default_status or row.get("status") or "active"
                     links = [l.strip() for l in (row.get("links") or "").split(",") if l.strip()]
                     if add_imported_memo(
-                        f"CSV line {reader.line_num}",
+                        source,
                         row["text"],
                         tags,
                         category,
@@ -2392,6 +2424,13 @@ def import_memos(
                         status,
                     ):
                         count += 1
+            except csv.Error as exc:
+                csv_reader = getattr(reader, "reader", reader)
+                raise ValidationError(
+                    "Invalid CSV import file",
+                    details=f"{file_path}: {exc} near line {csv_reader.line_num}",
+                    suggestion="Check quoting and column structure in the CSV file",
+                ) from exc
 
     return count
 

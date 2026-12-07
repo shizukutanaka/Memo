@@ -336,6 +336,91 @@ class TestBehaviour:
             "valid entry after invalid entries",
         }
 
+    def test_import_json_syntax_error_raises_validation_error(
+        self, api_store, test_db_path
+    ):
+        import_file = test_db_path.parent / "truncated-import.json"
+        import_file.write_text('[{"text": "valid entry"', encoding="utf-8")
+
+        with pytest.raises(memo_api.ValidationError) as exc_info:
+            memo_api.import_memos(api_store, str(import_file), "json")
+
+        assert exc_info.value.message == "Invalid JSON import file"
+        assert "line 1" in exc_info.value.details
+        assert api_store.list_all(limit=0) == []
+
+    @pytest.mark.parametrize("payload", [{"text": "object root"}, "string root", 42, None])
+    def test_import_json_non_list_root_raises_validation_error(
+        self, api_store, test_db_path, payload
+    ):
+        import_file = test_db_path.parent / "wrong-root-import.json"
+        import_file.write_text(json.dumps(payload), encoding="utf-8")
+
+        with pytest.raises(memo_api.ValidationError) as exc_info:
+            memo_api.import_memos(api_store, str(import_file), "json")
+
+        assert exc_info.value.message == "Invalid JSON import file"
+        assert "top-level JSON value must be an array" in exc_info.value.details
+        assert api_store.list_all(limit=0) == []
+
+    def test_import_csv_unclosed_quote_raises_validation_error(
+        self, api_store, test_db_path
+    ):
+        import_file = test_db_path.parent / "unclosed-quote-import.csv"
+        import_file.write_text(
+            "text,tags,category,status\n"
+            '"unterminated,,,\n'
+            "after,,,\n",
+            encoding="utf-8",
+        )
+
+        with pytest.raises(memo_api.ValidationError) as exc_info:
+            memo_api.import_memos(api_store, str(import_file), "csv")
+
+        assert exc_info.value.message == "Invalid CSV import file"
+        assert "near line 3" in exc_info.value.details
+        assert api_store.list_all(limit=0) == []
+
+    def test_import_csv_missing_optional_fields_use_defaults(
+        self, api_store, test_db_path
+    ):
+        import_file = test_db_path.parent / "missing-optional-fields-import.csv"
+        import_file.write_text(
+            "text,tags,category,status\n"
+            "entry with missing optional fields\n",
+            encoding="utf-8",
+        )
+
+        count = memo_api.import_memos(api_store, str(import_file), "csv")
+
+        assert count == 1
+        imported = api_store.list_all(limit=0)[0]
+        assert imported["content"] == "entry with missing optional fields"
+        assert imported["tags"] == []
+        assert imported["category"] == "default"
+        assert imported["status"] == "active"
+
+    def test_import_csv_skips_rows_with_extra_fields(
+        self, api_store, test_db_path
+    ):
+        import_file = test_db_path.parent / "extra-fields-import.csv"
+        import_file.write_text(
+            "text,tags,category,status\n"
+            "valid entry before malformed row,,,\n"
+            "malformed row,,,,extra\n"
+            "valid entry after malformed row,,,\n",
+            encoding="utf-8",
+        )
+
+        count = memo_api.import_memos(api_store, str(import_file), "csv")
+
+        assert count == 2
+        contents = {memo["content"] for memo in api_store.list_all(limit=0)}
+        assert contents == {
+            "valid entry before malformed row",
+            "valid entry after malformed row",
+        }
+
     def test_export_formats_exist(self, api_store):
         api_store.add("Format probe memo")
         memos = api_store.list_all(limit=0)
