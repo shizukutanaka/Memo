@@ -2308,11 +2308,32 @@ def import_memos(
     count = 0
     extra_tags = extra_tags or []
 
+    def add_imported_memo(
+        source: str,
+        text: str,
+        tags: List[str],
+        category: Optional[str],
+        links: Optional[List[str]],
+        status: Optional[str],
+    ) -> bool:
+        try:
+            store.add(text, tags, category, links, status)
+        except ValidationError as exc:
+            logger = getattr(store, "logger", None)
+            if logger is not None:
+                message = str(exc)
+                details = getattr(exc, "details", None)
+                if details:
+                    message = f"{message}: {details}"
+                logger.warning("Skipped invalid imported memo at %s: %s", source, message)
+            return False
+        return True
+
     with open(file_path, "r", encoding="utf-8") as f:
         if format_type == "json":
             data = json.load(f)
             if isinstance(data, list):
-                for item in data:
+                for index, item in enumerate(data, 1):
                     if not isinstance(item, dict):
                         continue
 
@@ -2348,8 +2369,10 @@ def import_memos(
                         item_status = "active"
                     status = default_status or item_status
 
-                    store.add(text, tags, category, links, status)
-                    count += 1
+                    if add_imported_memo(
+                        f"JSON entry {index}", text, tags, category, links, status
+                    ):
+                        count += 1
 
         elif format_type == "csv":
             reader = csv.DictReader(f)
@@ -2360,8 +2383,15 @@ def import_memos(
                     category = row.get("category") or default_category
                     status = default_status or row.get("status", "active")
                     links = [l.strip() for l in (row.get("links") or "").split(",") if l.strip()]
-                    store.add(row["text"], tags, category, links or None, status)
-                    count += 1
+                    if add_imported_memo(
+                        f"CSV line {reader.line_num}",
+                        row["text"],
+                        tags,
+                        category,
+                        links or None,
+                        status,
+                    ):
+                        count += 1
 
     return count
 

@@ -294,6 +294,48 @@ class TestBehaviour:
         assert scalar["status"] == "active"
         assert imported["entry with mixed tags"]["tags"] == ["keep", "also-keep"]
 
+    def test_import_json_skips_entries_rejected_by_storage_validation(
+        self, api_store, test_db_path
+    ):
+        payload = [
+            {"text": "valid entry before invalid entries"},
+            {"text": "   "},
+            {"text": "contains a control character\x01"},
+            {"text": "valid entry after invalid entries"},
+        ]
+        import_file = test_db_path.parent / "invalid-values-import.json"
+        import_file.write_text(json.dumps(payload), encoding="utf-8")
+
+        count = memo_api.import_memos(api_store, str(import_file), "json")
+
+        assert count == 2
+        contents = {memo["content"] for memo in api_store.list_all(limit=0)}
+        assert contents == {
+            "valid entry before invalid entries",
+            "valid entry after invalid entries",
+        }
+
+    def test_import_csv_skips_entries_rejected_by_storage_validation(
+        self, api_store, test_db_path
+    ):
+        import_file = test_db_path.parent / "invalid-values-import.csv"
+        import_file.write_text(
+            "text,tags,category,status\n"
+            "valid entry before invalid entries,,,\n"
+            "   ,,,\n"
+            "valid entry after invalid entries,,,\n",
+            encoding="utf-8",
+        )
+
+        count = memo_api.import_memos(api_store, str(import_file), "csv")
+
+        assert count == 2
+        contents = {memo["content"] for memo in api_store.list_all(limit=0)}
+        assert contents == {
+            "valid entry before invalid entries",
+            "valid entry after invalid entries",
+        }
+
     def test_export_formats_exist(self, api_store):
         api_store.add("Format probe memo")
         memos = api_store.list_all(limit=0)
