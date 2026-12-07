@@ -2913,6 +2913,12 @@ def main():
 
     args = parser.parse_args()
     store = MemoStore()
+    if store._quarantined_empty_db_path is not None:
+        print(
+            "Warning: the empty memo store was quarantined at "
+            f"{store._quarantined_empty_db_path} and a new empty store was initialized",
+            file=sys.stderr,
+        )
     config = store.config
 
     def resolve_or_report(partial_id: str, label: str) -> Optional[str]:

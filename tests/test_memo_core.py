@@ -270,6 +270,17 @@ class TestMemoStoreCorruptionRecovery:
         added = store.add("memo after empty-store recovery")
         assert store.get_by_id(added["id"]) is not None
 
+    def test_cli_warns_when_empty_store_is_quarantined(self, mock_home, monkeypatch, capsys):
+        (mock_home / "memos.db").write_bytes(b"")
+        monkeypatch.setattr(sys, "argv", ["memo", "list"])
+
+        from memo import main
+
+        assert main() == 0
+        captured = capsys.readouterr()
+        assert "empty memo store" in captured.err
+        assert "quarantined" in captured.err
+
 
 class TestStartupIntegrityCheck:
     """The startup integrity check must verify the real (SQLite) store.
