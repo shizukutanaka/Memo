@@ -1620,38 +1620,72 @@ class MemoStore:
         if not memo_ids or (not add_tags and not remove_tags):
             return {"updated": 0, "added": 0, "removed": 0}
 
-        target_ids = set(memo_ids)
-        memos = []
+        target_ids = list(dict.fromkeys(memo_ids))
         updated_count = 0
         added_total = 0
         removed_total = 0
-
+        updated_ids = []
         remove_lookup = set(remove_tags)
 
-        for memo in self._iter_memos():
-            if memo.get("id") in target_ids:
-                tags = memo.get("tags", [])
-                if remove_lookup:
-                    before_len = len(tags)
-                    tags = [tag for tag in tags if tag not in remove_lookup]
-                    removed_total += before_len - len(tags)
+        try:
+            with self._acquire_lock():
+                conn = sqlite3.connect(str(self.db_path))
+                conn.row_factory = sqlite3.Row
+                cursor = conn.cursor()
 
-                if add_tags:
-                    for tag in add_tags:
-                        if tag not in tags:
-                            tags.append(tag)
-                            added_total += 1
+                cursor.execute("BEGIN TRANSACTION")
+                try:
+                    rows = []
+                    for start in range(0, len(target_ids), 500):
+                        chunk = target_ids[start : start + 500]
+                        placeholders = ",".join("?" * len(chunk))
+                        select_sql = (
+                            "SELECT id, tags FROM memos "
+                            f"WHERE id IN ({placeholders})"  # nosec B608
+                        )
+                        rows.extend(cursor.execute(select_sql, chunk).fetchall())
+                    now = datetime.now(timezone.utc).isoformat()
 
-                if tags != memo.get("tags", []):
-                    memo["tags"] = tags
-                    memo["edited"] = datetime.now(timezone.utc).isoformat()
-                    updated_count += 1
-            memos.append(memo)
+                    for row in rows:
+                        tags = row["tags"].split(",") if row["tags"] else []
+                        updated_tags = list(tags)
 
-        if updated_count:
-            if not self._rewrite_all_memos(memos):
-                self.logger.error("Failed to persist bulk tag update for %d memos", updated_count)
-                return {"updated": 0, "added": 0, "removed": 0}
+                        if remove_lookup:
+                            before_len = len(updated_tags)
+                            updated_tags = [
+                                tag for tag in updated_tags if tag not in remove_lookup
+                            ]
+                            removed_total += before_len - len(updated_tags)
+
+                        if add_tags:
+                            for tag in add_tags:
+                                if tag not in updated_tags:
+                                    updated_tags.append(tag)
+                                    added_total += 1
+
+                        if updated_tags != tags:
+                            cursor.execute(
+                                "UPDATE memos SET tags = ?, updated_at = ? WHERE id = ?",
+                                (",".join(updated_tags), now, row["id"]),
+                            )
+                            updated_count += 1
+                            updated_ids.append(row["id"])
+
+                    conn.commit()
+                except Exception:
+                    conn.rollback()
+                    raise
+                finally:
+                    conn.close()
+
+            if IMPROVEMENTS_AVAILABLE:
+                cache = get_cache()
+                for memo_id in updated_ids:
+                    cache.invalidate(f"memo:{memo_id}")
+
+        except Exception as e:
+            self.logger.error(f"Failed to persist bulk tag update: {e}")
+            return {"updated": 0, "added": 0, "removed": 0}
 
         return {"updated": updated_count, "added": added_total, "removed": removed_total}
 

@@ -151,6 +151,46 @@ class TestMemoStore:
         assert duplicate_after_original_delete is not None
         assert duplicate_after_original_delete["text"] == "duplicate edited"
 
+    def test_update_tags_bulk_propagates_to_cached_records(self, store):
+        """Bulk tag updates invalidate stale cached records without damaging rows."""
+        first = store.add("first bulk tag target", tags=["alpha"], category="work")
+        second = store.add("second bulk tag target", tags=["alpha", "keep"], category="work")
+        untouched = store.add("untouched bulk tag sibling", tags=["alphaextended"], category="work")
+
+        first_before = store.get_by_id(first["id"])
+        second_before = store.get_by_id(second["id"])
+        untouched_before = store.get_by_id(untouched["id"])
+        assert first_before["tags"] == ["alpha"]
+        assert second_before["tags"] == ["alpha", "keep"]
+
+        result = store.update_tags_bulk(
+            [first["id"], second["id"]], add_tags=["beta"], remove_tags=["alpha"]
+        )
+
+        assert result == {"updated": 2, "added": 2, "removed": 2}
+        assert store.get_by_id(first["id"])["tags"] == ["beta"]
+        assert store.get_by_id(second["id"])["tags"] == ["keep", "beta"]
+        assert store.get_by_id(untouched["id"])["tags"] == ["alphaextended"]
+
+        assert not store.search_by_tag("alpha")
+        assert {memo["id"] for memo in store.search_by_tag("beta")} == {
+            first["id"],
+            second["id"],
+        }
+        alpha_fts_ids = {memo["id"] for memo in store.search("alpha")}
+        assert first["id"] not in alpha_fts_ids
+        assert second["id"] not in alpha_fts_ids
+        assert {first["id"], second["id"]} <= {
+            memo["id"] for memo in store.search("beta")
+        }
+
+        checksums_after = {
+            memo["id"]: memo["checksum"] for memo in store.list_all(limit=0)
+        }
+        assert checksums_after[first["id"]] == first_before["checksum"]
+        assert checksums_after[second["id"]] == second_before["checksum"]
+        assert checksums_after[untouched["id"]] == untouched_before["checksum"]
+
     def test_update_memo(self, store, sample_memo_data):
         """Test updating memo content."""
         added = add_memo(store, sample_memo_data)
