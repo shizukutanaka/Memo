@@ -166,3 +166,15 @@ def test_soft_delete_keeps_fts_health_consistent_until_prune(service):
     memo_service.db.conn.commit()
     assert maintenance._prune_deleted_memos() == 1
     assert maintenance._check_fts_consistency()
+
+
+def test_fts_health_detects_memo_rows_missing_from_index(service):
+    memo_service, user_id = service
+    memo_service.db.conn.execute(
+        "INSERT INTO memos (id, user_id, content) VALUES (?, ?, ?)",
+        ("missing-fts-row", user_id, "content missing from fts"),
+    )
+    memo_service.db.conn.commit()
+    maintenance = MaintenanceService(memo_service.db, memo_service.config)
+
+    assert not maintenance._check_fts_consistency()
