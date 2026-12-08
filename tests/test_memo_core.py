@@ -116,6 +116,39 @@ class TestMemoStore:
 
         assert [memo["id"] for memo in results] == [match["id"]]
 
+    def test_search_returns_all_matches_when_result_set_exceeds_100(self, store, test_db_path):
+        timestamp = "2026-01-01T00:00:00+00:00"
+        rows = [
+            (
+                f"bulk-{i:03d}",
+                f"bulkneedle memo {i:03d} 整理",
+                "default",
+                "",
+                "active",
+                0,
+                timestamp,
+                timestamp,
+                f"checksum-{i:03d}",
+            )
+            for i in range(150)
+        ]
+        conn = sqlite3.connect(test_db_path)
+        conn.executemany(
+            """
+            INSERT INTO memos (id, content, category, tags, status, priority,
+                               created_at, updated_at, checksum)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            rows,
+        )
+        conn.commit()
+        conn.close()
+
+        expected_ids = {row[0] for row in rows}
+
+        assert {memo["id"] for memo in store.search("bulkneedle")} == expected_ids
+        assert {memo["id"] for memo in store.search("整理")} == expected_ids
+
     def test_search_rank_ties_keep_stable_order_when_synced_memo_is_restored(self, store):
         timestamp = "2026-01-01T00:00:00+00:00"
         for memo_id in ["search-tie-a", "search-tie-b", "search-tie-c", "search-tie-d"]:

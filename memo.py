@@ -813,7 +813,7 @@ class MemoStore:
 
             # Order by BM25 rank and recency
             # (FTS5 rank is negative: smaller values are better matches)
-            sql += " ORDER BY f.rank ASC, m.updated_at DESC, m.id ASC LIMIT 100"
+            sql += " ORDER BY f.rank ASC, m.updated_at DESC, m.id ASC"
 
             try:
                 rows = cursor.execute(sql, params).fetchall()
@@ -894,7 +894,7 @@ class MemoStore:
                 params.append(f"%{tag}%")
             sql += " AND (" + " OR ".join(tag_conditions) + ")"
 
-        sql += " ORDER BY updated_at DESC, id ASC LIMIT 100"
+        sql += " ORDER BY updated_at DESC, id ASC"
 
         rows = cursor.execute(sql, params).fetchall()
         conn.close()
