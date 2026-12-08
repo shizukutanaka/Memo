@@ -417,6 +417,39 @@ class CloudSyncManager:
             return None
         return value
 
+    @staticmethod
+    def _parse_iso_timestamp(value: Any) -> Optional[datetime]:
+        if not isinstance(value, str):
+            return None
+        try:
+            parsed = datetime.fromisoformat(value)
+        except ValueError:
+            return None
+        if parsed.tzinfo is None:
+            return parsed.replace(tzinfo=timezone.utc)
+        return parsed
+
+    def _read_remote_memo(self, memo_file: str, memo_id: str) -> Optional[Dict[str, Any]]:
+        if self.sync_target.get_file_metadata(memo_file) is None:
+            return None
+
+        remote_temp = self.sync_dir / f".remote-{memo_id}.json"
+        if not self.sync_target.download_file(memo_file, remote_temp):
+            return None
+
+        remote_memo = None
+        try:
+            with open(remote_temp, "r", encoding="utf-8") as f:
+                loaded = json.load(f)
+            if isinstance(loaded, dict):
+                remote_memo = loaded
+        except (OSError, json.JSONDecodeError) as e:
+            self.logger.warning(f"Failed to read remote memo {memo_id}: {e}")
+        finally:
+            remote_temp.unlink(missing_ok=True)
+
+        return remote_memo
+
     def push(self) -> Tuple[int, int]:
         """
         Push local changes to sync target.
@@ -448,6 +481,16 @@ class CloudSyncManager:
                 # Upload memo as JSON
                 memo_file = f"/memos/{memo_id}.json"
                 local_temp = self.sync_dir / f"{memo_id}.json"
+
+                remote_memo = self._read_remote_memo(memo_file, memo_id)
+                if remote_memo:
+                    local_time = self._parse_iso_timestamp(memo.get("updated_at"))
+                    remote_time = self._parse_iso_timestamp(remote_memo.get("updated_at"))
+                    if local_time and remote_time and remote_time > local_time:
+                        self.logger.warning(
+                            "Skipping push for %s: remote version is newer", memo_id
+                        )
+                        continue
 
                 with open(local_temp, "w", encoding="utf-8") as f:
                     json.dump(memo, f, ensure_ascii=False, indent=2)

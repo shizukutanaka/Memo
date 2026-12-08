@@ -1,6 +1,8 @@
 """Regression tests for pulling memos through cloud sync."""
 
 import json
+import logging
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -8,7 +10,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from cloud_sync import create_local_sync
+from cloud_sync import CloudSyncManager, LocalSyncTarget, create_local_sync
 from memo import MemoStore
 
 
@@ -61,3 +63,62 @@ def test_same_content_under_different_remote_ids_stays_distinct(store, temp_dir)
     assert len(memos) == 2
     assert {memo["id"] for memo in memos} == {"remote-memo-one", "remote-memo-two"}
     assert [memo["content"] for memo in memos] == ["same body", "same body"]
+
+
+def set_store_updated_at(store, memo_id: str, updated_at: str) -> None:
+    conn = sqlite3.connect(str(store.db_path))
+    conn.execute("UPDATE memos SET updated_at = ? WHERE id = ?", (updated_at, memo_id))
+    conn.commit()
+    conn.close()
+
+
+def test_push_does_not_overwrite_newer_remote_edit(store, temp_dir, caplog):
+    remote_dir = temp_dir / "remote"
+    manager = CloudSyncManager(
+        store, LocalSyncTarget(remote_dir), temp_dir / "sync-state"
+    )
+    memo = store.add("base")
+    memo_id = memo["id"]
+    assert manager.push() == (1, 0)
+
+    remote_file = remote_dir / "memos" / f"{memo_id}.json"
+    remote_memo = json.loads(remote_file.read_text(encoding="utf-8"))
+    remote_memo["content"] = "remote newer edit"
+    remote_memo["updated_at"] = "2026-01-02T00:00:00+00:00"
+    remote_file.write_text(json.dumps(remote_memo), encoding="utf-8")
+
+    store.edit(memo_id, "local older edit")
+    set_store_updated_at(store, memo_id, "2026-01-01T00:00:00+00:00")
+
+    with caplog.at_level(logging.WARNING, logger="cloud_sync"):
+        assert manager.push() == (0, 0)
+
+    assert "remote version is newer" in caplog.text
+    pushed_memo = json.loads(remote_file.read_text(encoding="utf-8"))
+    assert pushed_memo["content"] == "remote newer edit"
+    assert pushed_memo["updated_at"] == "2026-01-02T00:00:00+00:00"
+
+
+def test_push_uploads_local_edit_when_it_is_newer_than_remote(store, temp_dir):
+    remote_dir = temp_dir / "remote"
+    manager = CloudSyncManager(
+        store, LocalSyncTarget(remote_dir), temp_dir / "sync-state"
+    )
+    memo = store.add("base")
+    memo_id = memo["id"]
+    assert manager.push() == (1, 0)
+
+    remote_file = remote_dir / "memos" / f"{memo_id}.json"
+    remote_memo = json.loads(remote_file.read_text(encoding="utf-8"))
+    remote_memo["content"] = "remote older edit"
+    remote_memo["updated_at"] = "2026-01-01T00:00:00+00:00"
+    remote_file.write_text(json.dumps(remote_memo), encoding="utf-8")
+
+    store.edit(memo_id, "local newer edit")
+    set_store_updated_at(store, memo_id, "2026-01-02T00:00:00+00:00")
+
+    assert manager.push() == (1, 0)
+
+    pushed_memo = json.loads(remote_file.read_text(encoding="utf-8"))
+    assert pushed_memo["content"] == "local newer edit"
+    assert pushed_memo["updated_at"] == "2026-01-02T00:00:00+00:00"
