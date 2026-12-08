@@ -2804,7 +2804,7 @@ class MemoSystemCLI:
         redact_threshold = getattr(args, "redact_level", None)
         if redact_threshold is not None:
             try:
-                _ = SecurityLevel(redact_threshold)
+                SecurityLevel(redact_threshold)
             except ValueError:
                 print(_("error_occurred", error=f"Invalid redaction level: {redact_threshold}"))
                 return
