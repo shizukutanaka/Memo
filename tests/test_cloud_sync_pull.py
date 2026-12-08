@@ -474,3 +474,54 @@ def test_simultaneous_edits_converge_to_newer_remote_version(store, temp_dir, mo
     )
     assert pushed_memo["content"] == "edit-B"
     assert pushed_memo["updated_at"] == "2026-01-03T00:00:00+00:00"
+
+
+@pytest.mark.parametrize("first_pusher", ["a", "b"])
+def test_simultaneous_edits_with_same_timestamp_converge_deterministically(
+    store, temp_dir, mock_home, first_pusher
+):
+    remote_dir = temp_dir / "remote"
+    manager_a = CloudSyncManager(
+        store, LocalSyncTarget(remote_dir), temp_dir / "sync-state-a"
+    )
+    memo = store.add("base")
+    memo_id = memo["id"]
+    set_store_updated_at(store, memo_id, "2026-01-01T00:00:00+00:00")
+    get_cache().invalidate()
+    assert manager_a.push() == (1, 0)
+
+    other_store = MemoStore(data_file=temp_dir / "other.db")
+    get_cache().invalidate()
+    manager_b = CloudSyncManager(
+        other_store, LocalSyncTarget(remote_dir), temp_dir / "sync-state-b"
+    )
+    assert manager_b.pull() == (1, 1)
+
+    same_edit_time = "2026-01-02T00:00:00+00:00"
+    get_cache().invalidate()
+    store.edit(memo_id, "edit-A")
+    set_store_updated_at(store, memo_id, same_edit_time)
+    get_cache().invalidate()
+    other_store.edit(memo_id, "edit-B")
+    set_store_updated_at(other_store, memo_id, same_edit_time)
+
+    managers = {"a": manager_a, "b": manager_b}
+    second_pusher = "b" if first_pusher == "a" else "a"
+    get_cache().invalidate()
+    managers[first_pusher].push()
+    get_cache().invalidate()
+    managers[second_pusher].push()
+    get_cache().invalidate()
+    manager_a.pull()
+    get_cache().invalidate()
+    manager_b.pull()
+
+    get_cache().invalidate()
+    assert store.get_by_id(memo_id)["content"] == "edit-B"
+    get_cache().invalidate()
+    assert other_store.get_by_id(memo_id)["content"] == "edit-B"
+    pushed_memo = json.loads(
+        (remote_dir / "memos" / f"{memo_id}.json").read_text(encoding="utf-8")
+    )
+    assert pushed_memo["content"] == "edit-B"
+    assert pushed_memo["updated_at"] == same_edit_time

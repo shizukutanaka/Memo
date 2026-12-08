@@ -444,6 +444,29 @@ class CloudSyncManager:
         return parsed
 
     @staticmethod
+    def _memo_conflict_key(memo: Dict[str, Any]) -> str:
+        """Return a deterministic key for breaking equal-timestamp conflicts."""
+        content = memo.get("content")
+        if content is None:
+            content = memo.get("text") or ""
+        tags = memo.get("tags") or []
+        if not isinstance(tags, list):
+            tags = [tags]
+        payload = {
+            "category": memo.get("category") or "",
+            "content": content,
+            "status": memo.get("status") or "",
+            "tags": sorted(str(tag) for tag in tags),
+        }
+        return json.dumps(
+            payload,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+            default=str,
+        )
+
+    @staticmethod
     def _memo_file_path(memo_id: str) -> str:
         return f"/memos/{memo_id}.json"
 
@@ -550,11 +573,20 @@ class CloudSyncManager:
                 remote_memo = self._read_remote_memo(memo_file, memo_id)
                 if remote_memo:
                     remote_time = self._parse_iso_timestamp(remote_memo.get("updated_at"))
-                    if local_time and remote_time and remote_time > local_time:
-                        self.logger.warning(
-                            "Skipping push for %s: remote version is newer", memo_id
-                        )
-                        continue
+                    if local_time and remote_time:
+                        if remote_time > local_time:
+                            self.logger.warning(
+                                "Skipping push for %s: remote version is newer", memo_id
+                            )
+                            continue
+                        if remote_time == local_time and self._memo_conflict_key(
+                            remote_memo
+                        ) > self._memo_conflict_key(memo):
+                            self.logger.warning(
+                                "Skipping push for %s: remote version wins timestamp tie",
+                                memo_id,
+                            )
+                            continue
 
                 with open(local_temp, "w", encoding="utf-8") as f:
                     json.dump(memo, f, ensure_ascii=False, indent=2)
@@ -706,7 +738,15 @@ class CloudSyncManager:
                                 local_memo.get("updated_at")
                             )
 
-                            if local_time and remote_time and remote_time > local_time:
+                            remote_wins = False
+                            if local_time and remote_time:
+                                remote_wins = remote_time > local_time or (
+                                    remote_time == local_time
+                                    and self._memo_conflict_key(remote_memo)
+                                    > self._memo_conflict_key(local_memo)
+                                )
+
+                            if remote_wins:
                                 self.logger.debug(f"Remote version newer for {memo_id}")
                                 synced_memo = self.store._update_synced_memo(
                                     memo_id,
