@@ -28,7 +28,10 @@ class SearchFilter:
         elif self.operator == 'not_contains':
             return self.value.lower() not in str(memo_value).lower()
         elif self.operator == 'regex':
-            return bool(re.search(self.value, str(memo_value), re.IGNORECASE))
+            try:
+                return bool(re.search(self.value, str(memo_value), re.IGNORECASE))
+            except re.error:
+                return False
         elif self.operator == 'gt':
             return memo_value > self.value
         elif self.operator == 'lt':
