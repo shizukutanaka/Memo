@@ -261,6 +261,50 @@ class TestBehaviour:
         assert imported["edited"] == original["edited"]
 
     @pytest.mark.parametrize("fmt", ["json", "csv"])
+    def test_import_normalizes_offset_timestamps_for_chronological_order(
+        self, api_store, test_db_path, fmt
+    ):
+        older_text = "tokyo midnight instant"
+        newer_text = "utc half-hour instant"
+        older_local = "2024-01-01T09:00:00+09:00"
+        older_utc = "2024-01-01T00:00:00+00:00"
+        newer_utc = "2024-01-01T00:30:00+00:00"
+
+        import_file = test_db_path.parent / f"offset-import.{fmt}"
+        if fmt == "json":
+            payload = [
+                {
+                    "text": older_text,
+                    "created_at": older_local,
+                    "updated_at": older_local,
+                },
+                {
+                    "text": newer_text,
+                    "created_at": newer_utc,
+                    "updated_at": newer_utc,
+                },
+            ]
+            import_file.write_text(json.dumps(payload), encoding="utf-8")
+        else:
+            import_file.write_text(
+                "timestamp,edited,text,tags,category,status\n"
+                f"{older_local},{older_local},{older_text},,probe,active\n"
+                f"{newer_utc},{newer_utc},{newer_text},,probe,active\n",
+                encoding="utf-8",
+            )
+
+        count = memo_api.import_memos(api_store, str(import_file), fmt)
+
+        assert count == 2
+        imported = api_store.list_all(limit=0)
+        assert [memo["content"] for memo in imported] == [newer_text, older_text]
+        by_content = {memo["content"]: memo for memo in imported}
+        assert by_content[older_text]["created_at"] == older_utc
+        assert by_content[older_text]["updated_at"] == older_utc
+        assert by_content[newer_text]["created_at"] == newer_utc
+        assert by_content[newer_text]["updated_at"] == newer_utc
+
+    @pytest.mark.parametrize("fmt", ["json", "csv"])
     def test_edited_memo_round_trip_preserves_stored_text(
         self, api_store, test_db_path, fmt
     ):
