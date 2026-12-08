@@ -7,6 +7,7 @@ public API means updating this contract deliberately, in the same
 change, together with ``docs/API.md``.
 """
 
+import csv
 import inspect
 import json
 import re
@@ -234,6 +235,60 @@ class TestBehaviour:
         count = memo_api.import_memos(other, str(export_file), "json")
         assert count == 2
         assert len(other.list_all(limit=0)) == 2
+
+    @pytest.mark.parametrize("fmt", ["json", "csv"])
+    def test_import_accepts_canonical_field_names_from_versioned_exports(
+        self, api_store, test_db_path, fmt
+    ):
+        record = {
+            "id": "canonical-export-record",
+            "content": "canonical field names survive import",
+            "category": "notes",
+            "tags": ["versioned"],
+            "status": "completed",
+            "created_at": "2024-01-02T03:04:05+00:00",
+            "updated_at": "2024-01-03T03:04:05+00:00",
+        }
+        import_file = test_db_path.parent / f"canonical-fields-import.{fmt}"
+        if fmt == "json":
+            import_file.write_text(json.dumps([record]), encoding="utf-8")
+        else:
+            with import_file.open("w", encoding="utf-8", newline="") as fh:
+                writer = csv.writer(fh)
+                writer.writerow(
+                    [
+                        "id",
+                        "content",
+                        "category",
+                        "tags",
+                        "status",
+                        "created_at",
+                        "updated_at",
+                    ]
+                )
+                writer.writerow(
+                    [
+                        record["id"],
+                        record["content"],
+                        record["category"],
+                        ",".join(record["tags"]),
+                        record["status"],
+                        record["created_at"],
+                        record["updated_at"],
+                    ]
+                )
+
+        count = memo_api.import_memos(api_store, str(import_file), fmt)
+
+        assert count == 1
+        imported = api_store.get_by_id(record["id"])
+        assert imported is not None
+        assert imported["content"] == record["content"]
+        assert imported["category"] == record["category"]
+        assert imported["tags"] == record["tags"]
+        assert imported["status"] == record["status"]
+        assert imported["created_at"] == record["created_at"]
+        assert imported["updated_at"] == record["updated_at"]
 
     @pytest.mark.parametrize("fmt", ["json", "csv"])
     def test_reimporting_same_export_does_not_duplicate_memos(

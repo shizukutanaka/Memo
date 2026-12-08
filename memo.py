@@ -2630,6 +2630,12 @@ def import_memos(
     def valid_import_id(value: object) -> Optional[str]:
         return value if isinstance(value, str) and value else None
 
+    def valid_import_text(*values: object) -> Optional[str]:
+        for value in values:
+            if isinstance(value, str):
+                return value
+        return None
+
     def add_imported_memo(
         source: str,
         text: str,
@@ -2692,8 +2698,8 @@ def import_memos(
                 if not isinstance(item, dict):
                     continue
 
-                text = item.get("text")
-                if not isinstance(text, str):
+                text = valid_import_text(item.get("content"), item.get("text"))
+                if text is None:
                     continue
 
                 raw_tags = item.get("tags", [])
@@ -2755,7 +2761,8 @@ def import_memos(
                         log_skipped_import(source, "row has more fields than the CSV header")
                         continue
 
-                    if "text" not in row or row["text"] is None:
+                    text = valid_import_text(row.get("content"), row.get("text"))
+                    if text is None:
                         log_skipped_import(source, "row has no text field")
                         continue
 
@@ -2772,7 +2779,7 @@ def import_memos(
                     ) or created_at
                     if add_imported_memo(
                         source,
-                        row["text"],
+                        text,
                         tags,
                         category,
                         links or None,
