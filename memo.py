@@ -704,6 +704,10 @@ class MemoStore:
             self.logger.error(f"Failed to list memos: {e}")
             return []
 
+    @staticmethod
+    def _quote_fts5_string(text: str) -> str:
+        return '"' + text.replace('"', '""') + '"'
+
     def search(
         self,
         query: str,
@@ -731,15 +735,16 @@ class MemoStore:
             conn.row_factory = sqlite3.Row
             cursor = conn.cursor()
 
-            fts_query = query
+            terms = query.split()
 
             # Phrase search for whole word matching
             if whole_word:
-                fts_query = f'"{query}"'
+                fts_query = self._quote_fts5_string(query)
             # OR queries for better recall
             elif fuzzy:
-                terms = query.split()
-                fts_query = " OR ".join(terms) if len(terms) > 1 else query
+                fts_query = " OR ".join(self._quote_fts5_string(term) for term in terms)
+            else:
+                fts_query = " ".join(self._quote_fts5_string(term) for term in terms)
 
             # Build FTS search with BM25 ranking
             sql = """

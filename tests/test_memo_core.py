@@ -104,6 +104,18 @@ class TestMemoStore:
         assert results[0]["text"] == "整理 current"
         assert not store.search("整理", from_date=datetime.max.replace(tzinfo=timezone.utc))
 
+    @pytest.mark.parametrize(
+        "needle",
+        ["aaa+bbb", "aaa^bbb", "aaa*bbb", "aaa%bbb", 'aaa"bbb', "日本語@example.com"],
+    )
+    def test_search_matches_special_characters_literally(self, store, needle):
+        match = store.add(f"Literal marker {needle} in notes")
+        store.add("Decoy aaa bbb without the exact marker")
+
+        results = store.search(needle)
+
+        assert [memo["id"] for memo in results] == [match["id"]]
+
     def test_get_memo_by_id(self, store, sample_memo_data):
         """Test retrieving a specific memo by ID."""
         added = add_memo(store, sample_memo_data)
