@@ -485,18 +485,18 @@ class CloudSyncManager:
             remote_temp.unlink(missing_ok=True)
             raise _RemoteReadError(f"Failed to download remote file: {remote_file}")
 
-        remote_json = None
         try:
             with open(remote_temp, "r", encoding="utf-8") as f:
                 loaded = json.load(f)
-            if isinstance(loaded, dict):
-                remote_json = loaded
-        except (OSError, json.JSONDecodeError) as e:
-            self.logger.warning(f"Failed to read remote json {memo_id}: {e}")
+            if not isinstance(loaded, dict):
+                raise ValueError("remote JSON is not an object")
+            return loaded
+        except (OSError, ValueError) as e:
+            raise _RemoteReadError(
+                f"Failed to read remote file: {remote_file}"
+            ) from e
         finally:
             remote_temp.unlink(missing_ok=True)
-
-        return remote_json
 
     def _read_remote_memo(self, memo_file: str, memo_id: str) -> Optional[Dict[str, Any]]:
         return self._read_remote_json(memo_file, memo_id, "memo.json")

@@ -247,6 +247,55 @@ def test_pull_does_not_ignore_tombstone_when_read_is_interrupted(store, temp_dir
     assert store.get_by_id(memo_id) is None
 
 
+def test_push_does_not_overwrite_partial_remote_memo_from_interrupted_write(store, temp_dir):
+    remote_dir = temp_dir / "remote"
+    memo = store.add("local older edit")
+    memo_id = memo["id"]
+    set_store_updated_at(store, memo_id, "2026-01-01T00:00:00+00:00")
+
+    remote_file = remote_dir / "memos" / f"{memo_id}.json"
+    remote_file.parent.mkdir(parents=True, exist_ok=True)
+    complete_payload = json.dumps(
+        remote_memo_payload(
+            memo_id, "remote newer edit", "2026-01-02T00:00:00+00:00"
+        )
+    )
+    partial_payload = complete_payload[: len(complete_payload) // 2]
+    remote_file.write_text(partial_payload, encoding="utf-8")
+
+    manager = CloudSyncManager(
+        store, LocalSyncTarget(remote_dir), temp_dir / "sync-state"
+    )
+
+    assert manager.push() == (0, 0)
+    assert remote_file.read_text(encoding="utf-8") == partial_payload
+
+
+def test_push_does_not_resurrect_memo_with_partial_tombstone_from_interrupted_write(
+    store, temp_dir
+):
+    remote_dir = temp_dir / "remote"
+    memo = store.add("locally stale memo")
+    memo_id = memo["id"]
+    set_store_updated_at(store, memo_id, "2026-01-01T00:00:00+00:00")
+
+    tombstone_file = remote_dir / "memos" / f"{memo_id}.tombstone"
+    tombstone_file.parent.mkdir(parents=True, exist_ok=True)
+    complete_payload = json.dumps(
+        {"id": memo_id, "deleted_at": "2026-01-02T00:00:00+00:00"}
+    )
+    partial_payload = complete_payload[: len(complete_payload) // 2]
+    tombstone_file.write_text(partial_payload, encoding="utf-8")
+
+    manager = CloudSyncManager(
+        store, LocalSyncTarget(remote_dir), temp_dir / "sync-state"
+    )
+
+    assert manager.push() == (0, 0)
+    assert not (remote_dir / "memos" / f"{memo_id}.json").exists()
+    assert tombstone_file.read_text(encoding="utf-8") == partial_payload
+
+
 def test_push_does_not_overwrite_newer_remote_edit(store, temp_dir, caplog):
     remote_dir = temp_dir / "remote"
     manager = CloudSyncManager(
