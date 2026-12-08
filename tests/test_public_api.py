@@ -236,6 +236,31 @@ class TestBehaviour:
         assert len(other.list_all(limit=0)) == 2
 
     @pytest.mark.parametrize("fmt", ["json", "csv"])
+    def test_export_import_round_trip_preserves_timestamps(
+        self, api_store, test_db_path, fmt
+    ):
+        added = api_store.add("timestamp probe", tags=["time"], category="notes")
+        api_store.edit(added["id"], "timestamp probe edited")
+        original = api_store.get_by_id(added["id"])
+        assert original["updated_at"] != original["created_at"]
+
+        export_file = test_db_path.parent / f"timestamps-export.{fmt}"
+        export_file.write_text(
+            memo_api.export_memos(api_store.list_all(limit=0), fmt),
+            encoding="utf-8",
+        )
+
+        other = memo_api.MemoStore(data_file=test_db_path.parent / f"timestamps-{fmt}.db")
+        count = memo_api.import_memos(other, str(export_file), fmt)
+
+        assert count == 1
+        imported = other.list_all(limit=0)[0]
+        assert imported["created_at"] == original["created_at"]
+        assert imported["updated_at"] == original["updated_at"]
+        assert imported["timestamp"] == original["timestamp"]
+        assert imported["edited"] == original["edited"]
+
+    @pytest.mark.parametrize("fmt", ["json", "csv"])
     def test_edited_memo_round_trip_preserves_stored_text(
         self, api_store, test_db_path, fmt
     ):

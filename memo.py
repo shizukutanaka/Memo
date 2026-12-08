@@ -593,15 +593,16 @@ class MemoStore:
             self.logger.error(f"Failed to update synced memo: {e}")
             return None
 
-    def add(
+    def _add_memo(
         self,
         text: str,
         tags: Optional[List[str]] = None,
         category: Optional[str] = None,
-        linked_memos: Optional[List[str]] = None,
         status: Optional[str] = None,
+        created_at: Optional[str] = None,
+        updated_at: Optional[str] = None,
     ) -> Dict:
-        """Add a new memo with SQLite storage."""
+        """Add a memo, optionally preserving imported metadata."""
         text = self._validate_and_normalize_text(text)
         sanitized_tags = self._sanitize_tags_for_write(tags)
 
@@ -611,7 +612,20 @@ class MemoStore:
             sanitized_tags,
             category or self.default_category,
             status or self.default_status,
+            created_at,
+            updated_at,
         )
+
+    def add(
+        self,
+        text: str,
+        tags: Optional[List[str]] = None,
+        category: Optional[str] = None,
+        linked_memos: Optional[List[str]] = None,
+        status: Optional[str] = None,
+    ) -> Dict:
+        """Add a new memo with SQLite storage."""
+        return self._add_memo(text, tags, category, status)
 
     def list_all(
         self,
@@ -2533,6 +2547,17 @@ def import_memos(
         if logger is not None:
             logger.warning("Skipped invalid imported memo at %s: %s", source, message)
 
+    def valid_iso_timestamp(*values: object) -> Optional[str]:
+        for value in values:
+            if not isinstance(value, str):
+                continue
+            try:
+                datetime.fromisoformat(value)
+            except ValueError:
+                continue
+            return value
+        return None
+
     def add_imported_memo(
         source: str,
         text: str,
@@ -2540,9 +2565,18 @@ def import_memos(
         category: Optional[str],
         links: Optional[List[str]],
         status: Optional[str],
+        created_at: Optional[str] = None,
+        updated_at: Optional[str] = None,
     ) -> bool:
         try:
-            store.add(text, tags, category, links, status)
+            store._add_memo(
+                text,
+                tags=tags,
+                category=category,
+                status=status,
+                created_at=created_at,
+                updated_at=updated_at,
+            )
         except ValidationError as exc:
             message = str(exc)
             details = getattr(exc, "details", None)
@@ -2612,8 +2646,22 @@ def import_memos(
                     item_status = "active"
                 status = default_status or item_status
 
+                created_at = valid_iso_timestamp(
+                    item.get("created_at"), item.get("created"), item.get("timestamp")
+                )
+                updated_at = valid_iso_timestamp(
+                    item.get("updated_at"), item.get("edited")
+                ) or created_at
+
                 if add_imported_memo(
-                    f"JSON entry {index}", text, tags, category, links, status
+                    f"JSON entry {index}",
+                    text,
+                    tags,
+                    category,
+                    links,
+                    status,
+                    created_at=created_at,
+                    updated_at=updated_at,
                 ):
                     count += 1
 
@@ -2637,6 +2685,12 @@ def import_memos(
                     category = row.get("category") or default_category
                     status = default_status or row.get("status") or "active"
                     links = [l.strip() for l in (row.get("links") or "").split(",") if l.strip()]
+                    created_at = valid_iso_timestamp(
+                        row.get("created_at"), row.get("created"), row.get("timestamp")
+                    )
+                    updated_at = valid_iso_timestamp(
+                        row.get("updated_at"), row.get("edited")
+                    ) or created_at
                     if add_imported_memo(
                         source,
                         row["text"],
@@ -2644,6 +2698,8 @@ def import_memos(
                         category,
                         links or None,
                         status,
+                        created_at=created_at,
+                        updated_at=updated_at,
                     ):
                         count += 1
             except csv.Error as exc:
