@@ -370,6 +370,48 @@ class TestBehaviour:
         assert imported["timestamp"] == original["timestamp"]
         assert imported["edited"] == original["edited"]
 
+    @pytest.mark.parametrize("record_source", ["search", "core"])
+    def test_csv_export_import_repeated_round_trips_preserve_metadata(
+        self, api_store, test_db_path, record_source
+    ):
+        added = api_store.add(
+            "repeated csv metadata probe", tags=["roundtrip"], category="notes"
+        )
+        api_store.edit(added["id"], "repeated csv metadata probe edited")
+        original = api_store.get_by_id(added["id"])
+        assert original["updated_at"] != original["created_at"]
+
+        if record_source == "search":
+            records = api_store.search("repeated csv metadata")
+        else:
+            records = [{key: original[key] for key in CORE_MEMO_KEYS}]
+
+        compared_keys = [
+            "id",
+            "content",
+            "tags",
+            "category",
+            "status",
+            "created_at",
+            "updated_at",
+        ]
+        expected = {key: original[key] for key in compared_keys}
+        export_text = memo_api.export_memos(records, "csv")
+
+        for generation in range(3):
+            export_file = test_db_path.parent / f"repeated-{record_source}-{generation}.csv"
+            export_file.write_text(export_text, encoding="utf-8")
+            other = memo_api.MemoStore(
+                data_file=test_db_path.parent / f"repeated-{record_source}-{generation}.db"
+            )
+
+            count = memo_api.import_memos(other, str(export_file), "csv")
+
+            assert count == 1
+            imported = other.get_by_id(original["id"])
+            assert {key: imported[key] for key in compared_keys} == expected
+            export_text = memo_api.export_memos(other.list_all(limit=0), "csv")
+
     @pytest.mark.parametrize("fmt", ["json", "csv"])
     def test_import_normalizes_offset_timestamps_for_chronological_order(
         self, api_store, test_db_path, fmt
