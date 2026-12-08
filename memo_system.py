@@ -494,7 +494,11 @@ class SecurityManager:
         cleaned = re.sub(r'[\x00-\x1f\x7f-\x9f]', '', text)
         # Escape single quotes to reduce SQL injection surface when constructing raw queries
         cleaned = cleaned.replace("'", "''")
-        return cleaned[: self.config.max_memo_size]
+        if len(cleaned) > self.config.max_memo_size:
+            raise ValueError(
+                f"Content exceeds maximum length of {self.config.max_memo_size} characters"
+            )
+        return cleaned
 
     def validate_username(self, username: str) -> bool:
         """Validate username format"""

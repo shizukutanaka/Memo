@@ -96,3 +96,54 @@ def test_blank_search_returns_no_results(service):
 
     assert memo_service.search_memos(user_id, "") == []
     assert memo_service.search_memos(user_id, "   ") == []
+
+
+def spaced_long_content(length):
+    prefix = "aastartmarkeraa "
+    end = " zzendmarkerzz"
+    filler_length = length - len(prefix) - len(end)
+    filler_unit = "xx "
+    filler = (filler_unit * (filler_length // len(filler_unit) + 1))[:filler_length]
+    content = prefix + filler + end
+    assert len(content) == length
+    return content
+
+
+def test_memo_at_maximum_length_is_stored_indexed_and_retrieved_completely(service):
+    memo_service, user_id = service
+    content = spaced_long_content(memo_service.config.max_memo_size)
+
+    memo_id = create_memo(memo_service, user_id, content)
+    memo = memo_service.get_memo(memo_id, user_id)
+
+    assert memo.content == content
+    assert len(memo.content) == memo_service.config.max_memo_size
+    assert [hit.id for hit in memo_service.search_memos(user_id, "aastartmarkeraa")] == [memo_id]
+    assert [hit.id for hit in memo_service.search_memos(user_id, "zzendmarkerzz")] == [memo_id]
+
+
+def test_create_memo_over_maximum_length_is_rejected_without_truncation(service):
+    memo_service, user_id = service
+    content = spaced_long_content(memo_service.config.max_memo_size + 1)
+
+    with pytest.raises(ValueError, match="maximum length"):
+        create_memo(memo_service, user_id, content)
+
+    row = memo_service.db.conn.execute("SELECT COUNT(*) FROM memos").fetchone()
+    assert row[0] == 0
+
+
+def test_update_memo_over_maximum_length_is_rejected_without_replacing_content(service):
+    memo_service, user_id = service
+    original_content = "original zzstartmarkerzz"
+    memo_id = create_memo(memo_service, user_id, original_content)
+    over_limit_content = spaced_long_content(memo_service.config.max_memo_size + 1)
+
+    with pytest.raises(ValueError, match="maximum length"):
+        memo_service.update_memo(memo_id, user_id, over_limit_content)
+
+    memo = memo_service.get_memo(memo_id, user_id)
+    assert memo.content == original_content
+    assert memo.version == 1
+    assert [hit.id for hit in memo_service.search_memos(user_id, "zzstartmarkerzz")] == [memo_id]
+    assert memo_service.search_memos(user_id, "zzendmarkerzz") == []
