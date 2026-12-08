@@ -502,7 +502,7 @@ class CloudSyncManager:
 
         try:
             # Get all local memos
-            memos = self.store.list_all(limit=1000)
+            memos = self.store.list_all(limit=0)
             memo_ids = {memo["id"] for memo in memos}
 
             for memo in memos:
