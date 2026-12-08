@@ -204,3 +204,21 @@ def test_newer_local_edit_survives_remote_deletion(store, temp_dir, mock_home):
 
     assert manager_b.pull() == (1, 0)
     assert other_store.get_by_id(memo_id)["content"] == "edited after remote delete"
+
+
+def test_initial_push_syncs_more_than_one_thousand_local_memos(store, temp_dir):
+    remote_dir = temp_dir / "remote"
+    manager = CloudSyncManager(
+        store, LocalSyncTarget(remote_dir), temp_dir / "sync-state"
+    )
+    memo_count = 1001
+    result = store.add_batch(
+        [{"content": f"bulk memo {index}"} for index in range(memo_count)],
+        optimize_after=False,
+    )
+    assert result == {"added": memo_count, "failed": 0}
+
+    assert manager.push() == (memo_count, 0)
+
+    remote_files = list((remote_dir / "memos").glob("*.json"))
+    assert len(remote_files) == memo_count
