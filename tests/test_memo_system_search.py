@@ -75,6 +75,13 @@ def test_punctuation_does_not_break_search(service, query):
     assert isinstance(results, list)
 
 
+def test_embedded_nul_is_search_input_not_an_fts_error(service):
+    memo_service, user_id = service
+    create_memo(memo_service, user_id, "alpha omega")
+
+    assert memo_service.search_memos(user_id, "alpha\x00omega") == []
+
+
 def test_fts_operators_are_not_activated_by_user_input(service):
     memo_service, user_id = service
     create_memo(memo_service, user_id, "Python programming guide")
