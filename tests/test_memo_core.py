@@ -18,6 +18,7 @@ import pytest
 # Add parent directory to path for imports
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+import memo as memo_module
 from memo import MemoStore, ValidationError, export_memos, generate_stats_report
 
 
@@ -35,6 +36,30 @@ def add_memo(store, data):
         category=data.get("category"),
         status=data.get("status"),
     )
+
+
+def capture_direct_fts_updates(monkeypatch):
+    """Capture direct SQL UPDATE statements against memos_fts."""
+    events = []
+    real_connect = memo_module.sqlite3.connect
+
+    def connect_with_authorizer(*args, **kwargs):
+        conn = real_connect(*args, **kwargs)
+
+        def authorizer(action, table_name, column_name, database_name, source_name):
+            if (
+                action == memo_module.sqlite3.SQLITE_UPDATE
+                and table_name == "memos_fts"
+                and source_name is None
+            ):
+                events.append((column_name, database_name))
+            return memo_module.sqlite3.SQLITE_OK
+
+        conn.set_authorizer(authorizer)
+        return conn
+
+    monkeypatch.setattr(memo_module.sqlite3, "connect", connect_with_authorizer)
+    return events
 
 
 class TestMemoStore:
@@ -285,6 +310,32 @@ class TestMemoStore:
 
         fetched = store.get_by_id(added["id"])
         assert fetched["content"] == new_content
+
+    def test_edit_leaves_fts_sync_to_update_trigger(self, store, monkeypatch):
+        """Edits do not pay for a redundant FTS update outside the trigger."""
+        direct_fts_updates = capture_direct_fts_updates(monkeypatch)
+        added = store.add("large body before edit")
+        direct_fts_updates.clear()
+
+        updated = store.edit(added["id"], "large body after edit")
+
+        assert updated is not None
+        assert updated["content"] == "large body after edit"
+        assert [memo["id"] for memo in store.search("after edit")] == [added["id"]]
+        assert direct_fts_updates == []
+
+    def test_synced_update_leaves_fts_sync_to_update_trigger(self, store, monkeypatch):
+        """Synchronized edits do not pay for a redundant FTS update either."""
+        direct_fts_updates = capture_direct_fts_updates(monkeypatch)
+        store._add_synced_memo("synced-large", "synced body before edit")
+        direct_fts_updates.clear()
+
+        updated = store._update_synced_memo("synced-large", "synced body after edit")
+
+        assert updated is not None
+        assert updated["content"] == "synced body after edit"
+        assert [memo["id"] for memo in store.search("after edit")] == ["synced-large"]
+        assert direct_fts_updates == []
 
     def test_edit_normalizes_tag_whitespace_like_add(self, store):
         """Tag edits use the same trimming and deduplication as memo creation."""
