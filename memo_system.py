@@ -1741,17 +1741,14 @@ class MaintenanceService:
         return bool(result and result[0] == "ok")
 
     def _check_fts_consistency(self) -> bool:
-        cursor = self.db.conn.execute(
-            """
-            SELECT (
-                SELECT COUNT(*) FROM memo_fts
-            ) = (
-                SELECT COUNT(*) FROM memos WHERE deleted_at IS NULL
-            )
-        """
-        )
-        row = cursor.fetchone()
-        return bool(row and row[0])
+        try:
+            with self.db.transaction():
+                self.db.conn.execute(
+                    "INSERT INTO memo_fts(memo_fts, rank) VALUES('integrity-check', 1)"
+                )
+            return True
+        except sqlite3.Error:
+            return False
 
     def _check_encryption_key(self) -> bool:
         if not self.config.enable_encryption:

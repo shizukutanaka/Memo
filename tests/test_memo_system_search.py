@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from memo_system import (
     AccessLevel,
     DatabaseManager,
+    MaintenanceService,
     MemoService,
     SecurityLevel,
     SecurityManager,
@@ -147,3 +148,33 @@ def test_update_memo_over_maximum_length_is_rejected_without_replacing_content(s
     assert memo.version == 1
     assert [hit.id for hit in memo_service.search_memos(user_id, "zzstartmarkerzz")] == [memo_id]
     assert memo_service.search_memos(user_id, "zzendmarkerzz") == []
+
+
+def test_soft_delete_keeps_fts_health_consistent_until_prune(service):
+    memo_service, user_id = service
+    memo_id = create_memo(memo_service, user_id, "soft delete fts health marker")
+    maintenance = MaintenanceService(memo_service.db, memo_service.config)
+
+    assert maintenance._check_fts_consistency()
+    assert memo_service.delete_memo(memo_id, user_id)
+    assert maintenance._check_fts_consistency()
+
+    memo_service.db.conn.execute(
+        "UPDATE memos SET deleted_at = '2000-01-01 00:00:00' WHERE id = ?",
+        (memo_id,),
+    )
+    memo_service.db.conn.commit()
+    assert maintenance._prune_deleted_memos() == 1
+    assert maintenance._check_fts_consistency()
+
+
+def test_fts_health_detects_memo_rows_missing_from_index(service):
+    memo_service, user_id = service
+    memo_service.db.conn.execute(
+        "INSERT INTO memos (id, user_id, content) VALUES (?, ?, ?)",
+        ("missing-fts-row", user_id, "content missing from fts"),
+    )
+    memo_service.db.conn.commit()
+    maintenance = MaintenanceService(memo_service.db, memo_service.config)
+
+    assert not maintenance._check_fts_consistency()
