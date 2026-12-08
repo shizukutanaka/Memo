@@ -1746,7 +1746,7 @@ class MaintenanceService:
             SELECT (
                 SELECT COUNT(*) FROM memo_fts
             ) = (
-                SELECT COUNT(*) FROM memos WHERE deleted_at IS NULL
+                SELECT COUNT(*) FROM memos
             )
         """
         )
