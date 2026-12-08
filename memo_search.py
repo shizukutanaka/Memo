@@ -153,7 +153,8 @@ class AdvancedSearch:
         reverse = (order == 'desc')
 
         try:
-            return sorted(memos, key=lambda m: m.get(sort_by, ''), reverse=reverse)
+            id_ordered = sorted(memos, key=lambda m: str(m.get('id') or ''))
+            return sorted(id_ordered, key=lambda m: m.get(sort_by, ''), reverse=reverse)
         except Exception as e:
             self.logger.error(f"Failed to sort by {sort_by}: {e}")
             return memos
