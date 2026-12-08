@@ -755,6 +755,11 @@ class MemoStore:
         if not query:
             return []
 
+        if regex:
+            return self._regex_search(
+                query, from_date, to_date, statuses, tags, case_sensitive
+            )
+
         try:
             # The FTS5 trigram index cannot match one- or two-character queries.
             if len(query) < 3 and not (regex or case_sensitive or whole_word or fuzzy):
@@ -848,6 +853,82 @@ class MemoStore:
         except Exception as e:
             self.logger.error(f"Search failed: {e}")
             return []
+
+    def _regex_search(
+        self,
+        query: str,
+        from_date: Optional[datetime] = None,
+        to_date: Optional[datetime] = None,
+        statuses: Optional[List[str]] = None,
+        tags: Optional[List[str]] = None,
+        case_sensitive: bool = False,
+    ) -> List[Dict]:
+        """Search memo text, categories, and tags using a regular expression."""
+        try:
+            flags = 0 if case_sensitive else re.IGNORECASE
+            pattern = re.compile(query, flags)
+        except re.error as e:
+            self.logger.warning("Invalid regex search pattern %r: %s", query, e)
+            return []
+
+        try:
+            conn = sqlite3.connect(str(self.db_path))
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+
+            sql = "SELECT * FROM memos WHERE 1=1"
+            params = []
+
+            if from_date:
+                sql += " AND created_at >= ?"
+                params.append(from_date.isoformat())
+
+            if to_date:
+                sql += " AND created_at <= ?"
+                params.append(to_date.isoformat())
+
+            if statuses:
+                placeholders = ",".join("?" * len(statuses))
+                sql += f" AND status IN ({placeholders})"
+                params.extend(statuses)
+
+            if tags:
+                tag_conditions = []
+                for tag in tags:
+                    tag_conditions.append("instr(',' || tags || ',', ',' || ? || ',') > 0")
+                    params.append(tag)
+                sql += " AND (" + " OR ".join(tag_conditions) + ")"
+
+            sql += " ORDER BY updated_at DESC, id ASC"
+            rows = cursor.execute(sql, params).fetchall()
+            conn.close()
+        except Exception as e:
+            self.logger.error(f"Regex search failed: {e}")
+            return []
+
+        results = []
+        for row in rows:
+            searchable_text = (row["content"], row["category"] or "", row["tags"] or "")
+            if not any(pattern.search(text) for text in searchable_text):
+                continue
+
+            memo = {
+                "id": row["id"],
+                "content": row["content"],
+                "text": row["content"],
+                "category": row["category"],
+                "tags": row["tags"].split(",") if row["tags"] else [],
+                "status": row["status"],
+                "priority": row["priority"],
+                "created_at": row["created_at"],
+                "created": row["created_at"],
+                "updated_at": row["updated_at"],
+                "timestamp": row["created_at"],
+                "checksum": row["checksum"],
+            }
+            results.append(memo)
+
+        return results
 
     def _fallback_search(
         self,

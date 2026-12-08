@@ -116,6 +116,28 @@ class TestMemoStore:
 
         assert [memo["id"] for memo in results] == [match["id"]]
 
+    def test_regex_search_uses_pattern_matching(self, store):
+        match = store.add("Ticket ABC-123 resolved")
+        store.add("Ticket ABC-XYZ resolved")
+        store.add("Unrelated notes")
+
+        results = store.search(r"ABC-\d+", regex=True)
+
+        assert [memo["id"] for memo in results] == [match["id"]]
+
+    def test_regex_search_is_case_insensitive_unless_case_sensitive(self, store):
+        match = store.add("ticket abc-123 resolved")
+
+        assert [
+            memo["id"] for memo in store.search(r"ABC-\d+", regex=True)
+        ] == [match["id"]]
+        assert store.search(r"ABC-\d+", regex=True, case_sensitive=True) == []
+
+    def test_invalid_regex_search_returns_no_results(self, store):
+        store.add("Ticket ABC-123 resolved")
+
+        assert store.search("[", regex=True) == []
+
     def test_search_returns_all_matches_when_result_set_exceeds_100(self, store, test_db_path):
         timestamp = "2026-01-01T00:00:00+00:00"
         rows = [
