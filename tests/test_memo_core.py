@@ -231,6 +231,18 @@ class TestMemoStore:
         fetched = store.get_by_id(added["id"])
         assert fetched["content"] == new_content
 
+    def test_edit_normalizes_tag_whitespace_like_add(self, store):
+        """Tag edits use the same trimming and deduplication as memo creation."""
+        added = store.add("memo with editable tags", tags=["original"])
+
+        updated = store.edit(added["id"], "memo with editable tags", new_tags=[" work ", "work"])
+
+        assert updated is not None
+        assert updated["tags"] == ["work"]
+        assert store.get_by_id(added["id"])["tags"] == ["work"]
+        assert [memo["id"] for memo in store.search_by_tag("work")] == [added["id"]]
+        assert not store.search_by_tag(" work ")
+
     def test_delete_memo(self, store, sample_memo_data):
         """Test deleting a memo.
 

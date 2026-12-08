@@ -1065,9 +1065,7 @@ class MemoStore:
 
             # Handle tags
             if new_tags is not None:
-                sanitized_tags = (
-                    self._sanitize_tags(new_tags) if not IMPROVEMENTS_AVAILABLE else new_tags
-                )
+                sanitized_tags = self._sanitize_tags_for_write(new_tags)
                 tags_str = ",".join(sanitized_tags) if sanitized_tags else ""
                 update_fields.append("tags = ?")
                 params.append(tags_str)
