@@ -1260,10 +1260,19 @@ class MemoService:
             checksum=row[8]
         )
 
+    @staticmethod
+    def _quote_fts5_term(term: str) -> str:
+        return '"' + term.replace('"', '""') + '"'
+
     def search_memos(self, user_id: str, query: str, limit: int = 20) -> List[Memo]:
         """Search memos using single optimized query with JOIN."""
         if not self.db.conn:
             raise RuntimeError("Database connection not available")
+
+        terms = query.split()
+        if not terms:
+            return []
+        fts_query = " ".join(self._quote_fts5_term(term) for term in terms)
 
         # Use single query with JOIN to get all data
         sql = """
@@ -1281,7 +1290,7 @@ class MemoService:
             LIMIT ?
         """
 
-        cursor = self.db.conn.execute(sql, (query, limit))
+        cursor = self.db.conn.execute(sql, (fts_query, limit))
         rows = cursor.fetchall()
 
         memos = []
