@@ -68,6 +68,19 @@ except ImportError:  # pragma: no cover - POSIX
 VALID_STATUSES = {"active", "completed", "archived"}
 
 
+def _canonicalize_iso_timestamp(value: Optional[str]) -> Optional[str]:
+    """Normalize aware ISO timestamps to UTC for lexicographic chronological ordering."""
+    if not isinstance(value, str):
+        return value
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return value
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        return value
+    return parsed.astimezone(timezone.utc).isoformat()
+
+
 class MemoValidationError(ValueError):
     """Raised when memo content fails validation."""
 
@@ -403,8 +416,8 @@ class MemoStore:
         """Insert a validated memo, optionally preserving synchronized metadata."""
         tags_str = ",".join(sanitized_tags) if sanitized_tags else ""
         now = datetime.now(timezone.utc).isoformat()
-        created_at = created_at or now
-        updated_at = updated_at or now
+        created_at = _canonicalize_iso_timestamp(created_at) or now
+        updated_at = _canonicalize_iso_timestamp(updated_at) or now
         checksum = hashlib.sha256(text.encode("utf-8")).hexdigest()
 
         with self._acquire_lock():
@@ -536,8 +549,8 @@ class MemoStore:
             tags_str = ",".join(sanitized_tags) if sanitized_tags else ""
             category = category or row["category"] or self.default_category
             status = status if status in VALID_STATUSES else row["status"]
-            created_at = created_at or row["created_at"]
-            updated_at = updated_at or row["updated_at"]
+            created_at = _canonicalize_iso_timestamp(created_at) or row["created_at"]
+            updated_at = _canonicalize_iso_timestamp(updated_at) or row["updated_at"]
             checksum = hashlib.sha256(text.encode("utf-8")).hexdigest()
 
             cursor.execute(
