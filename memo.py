@@ -85,6 +85,10 @@ class MemoValidationError(ValueError):
     """Raised when memo content fails validation."""
 
 
+class _MemoAlreadyExists(Exception):
+    """Internal signal that an insert was skipped because the memo ID exists."""
+
+
 class FileLock:
     """Simple cross-platform file lock with timeout."""
 
@@ -412,6 +416,7 @@ class MemoStore:
         status: str,
         created_at: Optional[str] = None,
         updated_at: Optional[str] = None,
+        skip_if_exists: bool = False,
     ) -> Dict:
         """Insert a validated memo, optionally preserving synchronized metadata."""
         tags_str = ",".join(sanitized_tags) if sanitized_tags else ""
@@ -426,9 +431,10 @@ class MemoStore:
 
             try:
                 # Insert memo (FTS trigger will auto-populate memos_fts)
+                insert_action = "INSERT OR IGNORE" if skip_if_exists else "INSERT"
                 cursor.execute(
-                    """
-                    INSERT INTO memos (id, content, category, tags, status, priority,
+                    f"""
+                    {insert_action} INTO memos (id, content, category, tags, status, priority,
                                      created_at, updated_at, checksum)
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
@@ -444,6 +450,8 @@ class MemoStore:
                         checksum,
                     ),
                 )
+                if skip_if_exists and cursor.rowcount == 0:
+                    raise _MemoAlreadyExists(memo_id)
 
                 conn.commit()
 
@@ -487,6 +495,9 @@ class MemoStore:
                     "timestamp": created_at,  # Compatibility with format_memo
                 }
 
+            except _MemoAlreadyExists:
+                conn.rollback()
+                raise
             except Exception as e:
                 conn.rollback()
                 if print_error is not None:
@@ -618,19 +629,22 @@ class MemoStore:
         status: Optional[str] = None,
         created_at: Optional[str] = None,
         updated_at: Optional[str] = None,
+        memo_id: Optional[str] = None,
+        skip_if_exists: bool = False,
     ) -> Dict:
         """Add a memo, optionally preserving imported metadata."""
         text = self._validate_and_normalize_text(text)
         sanitized_tags = self._sanitize_tags_for_write(tags)
 
         return self._insert_memo_record(
-            secrets.token_urlsafe(16),
+            memo_id or secrets.token_urlsafe(16),
             text,
             sanitized_tags,
             category or self.default_category,
             status or self.default_status,
             created_at,
             updated_at,
+            skip_if_exists=skip_if_exists,
         )
 
     def add(
@@ -2600,7 +2614,7 @@ def import_memos(
     def log_skipped_import(source: str, message: str) -> None:
         logger = getattr(store, "logger", None)
         if logger is not None:
-            logger.warning("Skipped invalid imported memo at %s: %s", source, message)
+            logger.warning("Skipped imported memo at %s: %s", source, message)
 
     def valid_iso_timestamp(*values: object) -> Optional[str]:
         for value in values:
@@ -2613,6 +2627,9 @@ def import_memos(
             return value
         return None
 
+    def valid_import_id(value: object) -> Optional[str]:
+        return value if isinstance(value, str) and value else None
+
     def add_imported_memo(
         source: str,
         text: str,
@@ -2622,6 +2639,7 @@ def import_memos(
         status: Optional[str],
         created_at: Optional[str] = None,
         updated_at: Optional[str] = None,
+        memo_id: Optional[str] = None,
     ) -> bool:
         try:
             store._add_memo(
@@ -2631,7 +2649,12 @@ def import_memos(
                 status=status,
                 created_at=created_at,
                 updated_at=updated_at,
+                memo_id=memo_id,
+                skip_if_exists=memo_id is not None,
             )
+        except _MemoAlreadyExists:
+            log_skipped_import(source, f"memo id {memo_id!r} already exists")
+            return False
         except ValidationError as exc:
             message = str(exc)
             details = getattr(exc, "details", None)
@@ -2717,6 +2740,7 @@ def import_memos(
                     status,
                     created_at=created_at,
                     updated_at=updated_at,
+                    memo_id=valid_import_id(item.get("id")),
                 ):
                     count += 1
 
@@ -2755,6 +2779,7 @@ def import_memos(
                         status,
                         created_at=created_at,
                         updated_at=updated_at,
+                        memo_id=valid_import_id(row.get("id")),
                     ):
                         count += 1
             except csv.Error as exc:
