@@ -360,3 +360,81 @@ def test_initial_push_syncs_more_than_one_thousand_local_memos(store, temp_dir):
 
     remote_files = list((remote_dir / "memos").glob("*.json"))
     assert len(remote_files) == memo_count
+
+
+def test_pull_applies_newer_remote_edit_to_existing_memo(store, temp_dir):
+    remote_dir = temp_dir / "remote"
+    manager = CloudSyncManager(
+        store, LocalSyncTarget(remote_dir), temp_dir / "sync-state"
+    )
+    memo = store.add("base")
+    memo_id = memo["id"]
+    set_store_updated_at(store, memo_id, "2026-01-01T00:00:00+00:00")
+    get_cache().invalidate()
+    assert manager.push() == (1, 0)
+
+    remote_file = remote_dir / "memos" / f"{memo_id}.json"
+    remote_memo = json.loads(remote_file.read_text(encoding="utf-8"))
+    remote_memo.update(
+        {
+            "content": "remote edit",
+            "tags": ["remote", "winner"],
+            "category": "synced",
+            "status": "completed",
+            "updated_at": "2026-01-02T00:00:00+00:00",
+        }
+    )
+    remote_file.write_text(json.dumps(remote_memo), encoding="utf-8")
+
+    get_cache().invalidate()
+    assert manager.pull() == (1, 1)
+
+    local_memo = store.get_by_id(memo_id)
+    assert local_memo["content"] == "remote edit"
+    assert local_memo["tags"] == ["remote", "winner"]
+    assert local_memo["category"] == "synced"
+    assert local_memo["status"] == "completed"
+    assert local_memo["updated_at"] == "2026-01-02T00:00:00+00:00"
+    assert manager.push() == (0, 0)
+
+
+def test_simultaneous_edits_converge_to_newer_remote_version(store, temp_dir, mock_home):
+    remote_dir = temp_dir / "remote"
+    manager_a = CloudSyncManager(
+        store, LocalSyncTarget(remote_dir), temp_dir / "sync-state-a"
+    )
+    memo = store.add("base")
+    memo_id = memo["id"]
+    set_store_updated_at(store, memo_id, "2026-01-01T00:00:00+00:00")
+    get_cache().invalidate()
+    assert manager_a.push() == (1, 0)
+
+    other_store = MemoStore(data_file=temp_dir / "other.db")
+    get_cache().invalidate()
+    manager_b = CloudSyncManager(
+        other_store, LocalSyncTarget(remote_dir), temp_dir / "sync-state-b"
+    )
+    assert manager_b.pull() == (1, 1)
+
+    get_cache().invalidate()
+    store.edit(memo_id, "edit-A")
+    set_store_updated_at(store, memo_id, "2026-01-02T00:00:00+00:00")
+    get_cache().invalidate()
+    other_store.edit(memo_id, "edit-B")
+    set_store_updated_at(other_store, memo_id, "2026-01-03T00:00:00+00:00")
+
+    get_cache().invalidate()
+    assert manager_a.push() == (1, 0)
+    get_cache().invalidate()
+    assert manager_b.push() == (1, 0)
+    get_cache().invalidate()
+    assert manager_a.pull() == (1, 1)
+
+    assert store.get_by_id(memo_id)["content"] == "edit-B"
+    get_cache().invalidate()
+    assert other_store.get_by_id(memo_id)["content"] == "edit-B"
+    pushed_memo = json.loads(
+        (remote_dir / "memos" / f"{memo_id}.json").read_text(encoding="utf-8")
+    )
+    assert pushed_memo["content"] == "edit-B"
+    assert pushed_memo["updated_at"] == "2026-01-03T00:00:00+00:00"

@@ -707,14 +707,34 @@ class CloudSyncManager:
                             )
 
                             if local_time and remote_time and remote_time > local_time:
-                                # Remote is newer, skip local update for now
-                                # (Would need to implement content update method)
                                 self.logger.debug(f"Remote version newer for {memo_id}")
-                                updated += 1
+                                synced_memo = self.store._update_synced_memo(
+                                    memo_id,
+                                    remote_memo.get("content", ""),
+                                    tags=remote_memo.get("tags"),
+                                    category=remote_memo.get("category"),
+                                    status=remote_memo.get("status"),
+                                    created_at=self._iso_timestamp_or_none(
+                                        remote_memo.get("created_at")
+                                    ),
+                                    updated_at=self._iso_timestamp_or_none(
+                                        remote_memo.get("updated_at")
+                                    ),
+                                )
+                                if synced_memo:
+                                    updated += 1
+                                    self.metadata[memo_id] = SyncMetadata(
+                                        checksum=self._get_checksum(
+                                            synced_memo["content"]
+                                        ),
+                                        last_sync_time=datetime.now(
+                                            timezone.utc
+                                        ).isoformat(),
+                                    )
 
                         else:
                             # New remote memo, import it
-                            self.store._add_synced_memo(
+                            synced_memo = self.store._add_synced_memo(
                                 memo_id,
                                 remote_memo.get("content", ""),
                                 tags=remote_memo.get("tags", []),
@@ -727,6 +747,10 @@ class CloudSyncManager:
                                 ),
                             )
                             updated += 1
+                            self.metadata[memo_id] = SyncMetadata(
+                                checksum=self._get_checksum(synced_memo["content"]),
+                                last_sync_time=datetime.now(timezone.utc).isoformat(),
+                            )
 
                     except Exception as e:
                         self.logger.warning(f"Failed to process {memo_id}: {e}")
