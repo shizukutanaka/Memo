@@ -116,6 +116,34 @@ class TestMemoStore:
 
         assert [memo["id"] for memo in results] == [match["id"]]
 
+    def test_search_rank_ties_keep_stable_order_when_synced_memo_is_restored(self, store):
+        timestamp = "2026-01-01T00:00:00+00:00"
+        for memo_id in ["search-tie-a", "search-tie-b", "search-tie-c", "search-tie-d"]:
+            store._add_synced_memo(
+                memo_id,
+                "shared tie memo",
+                tags=["tie"],
+                category="ties",
+                created_at=timestamp,
+                updated_at=timestamp,
+            )
+
+        before = [memo["id"] for memo in store.search("shared")]
+        victim = before[1]
+
+        store._delete_synced_memo(victim)
+        store._add_synced_memo(
+            victim,
+            "shared tie memo",
+            tags=["tie"],
+            category="ties",
+            created_at=timestamp,
+            updated_at=timestamp,
+        )
+
+        after = [memo["id"] for memo in store.search("shared")]
+        assert after == before
+
     def test_get_memo_by_id(self, store, sample_memo_data):
         """Test retrieving a specific memo by ID."""
         added = add_memo(store, sample_memo_data)

@@ -20,7 +20,12 @@ def store(test_db_path, mock_home):
     return MemoStore(data_file=test_db_path)
 
 
-def write_remote_memo(sync_dir: Path, memo_id: str, content: str) -> None:
+def write_remote_memo(
+    sync_dir: Path,
+    memo_id: str,
+    content: str,
+    updated_at: str = "2026-01-01T00:00:00+00:00",
+) -> None:
     remote_dir = sync_dir / "memos"
     remote_dir.mkdir(parents=True, exist_ok=True)
     payload = {
@@ -30,7 +35,7 @@ def write_remote_memo(sync_dir: Path, memo_id: str, content: str) -> None:
         "category": "remote",
         "status": "active",
         "created_at": "2026-01-01T00:00:00+00:00",
-        "updated_at": "2026-01-01T00:00:00+00:00",
+        "updated_at": updated_at,
     }
     (remote_dir / f"{memo_id}.json").write_text(
         json.dumps(payload), encoding="utf-8"
@@ -64,6 +69,37 @@ def test_same_content_under_different_remote_ids_stays_distinct(store, temp_dir)
     assert len(memos) == 2
     assert {memo["id"] for memo in memos} == {"remote-memo-one", "remote-memo-two"}
     assert [memo["content"] for memo in memos] == ["same body", "same body"]
+
+
+def test_restored_synced_memo_keeps_timestamp_tie_order_stable(store, temp_dir):
+    sync_dir = temp_dir / "sync"
+    memo_ids = ["order-tie-a", "order-tie-b", "order-tie-c", "order-tie-d"]
+    for memo_id in memo_ids:
+        write_remote_memo(sync_dir, memo_id, f"content {memo_id}")
+    manager = create_local_sync(store, sync_dir)
+
+    assert manager.pull() == (4, 4)
+    before = [memo["id"] for memo in store.list_all(limit=0)]
+    victim = before[1]
+
+    (sync_dir / "memos" / f"{victim}.json").unlink()
+    (sync_dir / "memos" / f"{victim}.tombstone").write_text(
+        json.dumps({"id": victim, "deleted_at": "2026-01-02T00:00:00+00:00"}),
+        encoding="utf-8",
+    )
+    manager.pull()
+
+    write_remote_memo(
+        sync_dir,
+        victim,
+        f"content {victim}",
+        updated_at="2026-01-03T00:00:00+00:00",
+    )
+    manager.pull()
+
+    after = [memo["id"] for memo in store.list_all(limit=0)]
+    assert set(after) == set(before)
+    assert after == before
 
 
 def set_store_updated_at(store, memo_id: str, updated_at: str) -> None:

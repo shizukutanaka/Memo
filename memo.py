@@ -674,7 +674,7 @@ class MemoStore:
                     params.append(f"%{tag}%")
                 query += " AND (" + " OR ".join(tag_conditions) + ")"
 
-            query += " ORDER BY created_at DESC"
+            query += " ORDER BY created_at DESC, id ASC"
 
             if limit > 0:
                 query += " LIMIT ?"
@@ -786,7 +786,7 @@ class MemoStore:
 
             # Order by BM25 rank and recency
             # (FTS5 rank is negative: smaller values are better matches)
-            sql += " ORDER BY f.rank ASC, m.updated_at DESC LIMIT 100"
+            sql += " ORDER BY f.rank ASC, m.updated_at DESC, m.id ASC LIMIT 100"
 
             try:
                 rows = cursor.execute(sql, params).fetchall()
@@ -867,7 +867,7 @@ class MemoStore:
                 params.append(f"%{tag}%")
             sql += " AND (" + " OR ".join(tag_conditions) + ")"
 
-        sql += " ORDER BY updated_at DESC LIMIT 100"
+        sql += " ORDER BY updated_at DESC, id ASC LIMIT 100"
 
         rows = cursor.execute(sql, params).fetchall()
         conn.close()
@@ -1829,7 +1829,8 @@ class MemoStore:
                 conn = sqlite3.connect(str(self.db_path))
                 cursor = conn.cursor()
                 cursor.execute(
-                    "SELECT id, content, category, tags, status, priority, created_at, updated_at FROM memos ORDER BY updated_at DESC"
+                    "SELECT id, content, category, tags, status, priority, created_at, "
+                    "updated_at FROM memos ORDER BY updated_at DESC, id ASC"
                 )
 
                 for row in cursor.fetchall():
