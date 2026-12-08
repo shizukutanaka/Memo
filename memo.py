@@ -502,6 +502,97 @@ class MemoStore:
             updated_at,
         )
 
+    def _update_synced_memo(
+        self,
+        memo_id: str,
+        text: str,
+        tags: Optional[List[str]] = None,
+        category: Optional[str] = None,
+        status: Optional[str] = None,
+        created_at: Optional[str] = None,
+        updated_at: Optional[str] = None,
+    ) -> Optional[Dict]:
+        """Update an existing memo from sync while preserving remote metadata."""
+        text = self._validate_and_normalize_text(text)
+
+        try:
+            conn = sqlite3.connect(str(self.db_path))
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+
+            row = cursor.execute("SELECT * FROM memos WHERE id = ?", (memo_id,)).fetchone()
+            if not row:
+                conn.close()
+                return None
+
+            if tags is None:
+                sanitized_tags = row["tags"].split(",") if row["tags"] else []
+            else:
+                sanitized_tags = self._sanitize_tags_for_write(tags)
+            tags_str = ",".join(sanitized_tags) if sanitized_tags else ""
+            category = category or row["category"] or self.default_category
+            status = status if status in VALID_STATUSES else row["status"]
+            created_at = created_at or row["created_at"]
+            updated_at = updated_at or row["updated_at"]
+            checksum = hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+            cursor.execute(
+                """
+                UPDATE memos
+                SET content = ?, category = ?, tags = ?, status = ?,
+                    created_at = ?, updated_at = ?, checksum = ?
+                WHERE id = ?
+                """,
+                (
+                    text,
+                    category,
+                    tags_str,
+                    status,
+                    created_at,
+                    updated_at,
+                    checksum,
+                    memo_id,
+                ),
+            )
+            updated = cursor.rowcount > 0
+            memo_data = None
+
+            if updated:
+                cursor.execute(
+                    """
+                    UPDATE memos_fts SET content = ?, category = ?, tags = ?
+                    WHERE id = ?
+                    """,
+                    (text, category, tags_str, memo_id),
+                )
+                conn.commit()
+                memo_data = {
+                    "id": memo_id,
+                    "content": text,
+                    "text": text,
+                    "category": category,
+                    "tags": sanitized_tags,
+                    "status": status,
+                    "priority": row["priority"],
+                    "created_at": created_at,
+                    "created": created_at,
+                    "updated_at": updated_at,
+                    "edited": updated_at,
+                    "timestamp": created_at,
+                    "checksum": checksum,
+                }
+
+                if IMPROVEMENTS_AVAILABLE:
+                    cache = get_cache()
+                    cache.put(f"memo:{memo_id}", memo_data)
+
+            conn.close()
+            return memo_data
+
+        except Exception as e:
+            self.logger.error(f"Failed to update synced memo: {e}")
+            return None
+
     def add(
         self,
         text: str,
