@@ -586,13 +586,6 @@ class MemoStore:
             memo_data = None
 
             if updated:
-                cursor.execute(
-                    """
-                    UPDATE memos_fts SET content = ?, category = ?, tags = ?
-                    WHERE id = ?
-                    """,
-                    (text, category, tags_str, memo_id),
-                )
                 conn.commit()
                 memo_data = {
                     "id": memo_id,
@@ -1198,19 +1191,6 @@ class MemoStore:
                 # Get updated memo
                 row = cursor.execute("SELECT * FROM memos WHERE id = ?", (memo_id,)).fetchone()
                 if row:
-                    # Sync the FTS table from the stored row, so fields the
-                    # caller did not change keep their current values
-                    # (previously this referenced a tags_str variable that
-                    # only existed when new_tags was given, and forced the
-                    # category to '' whenever new_category was omitted)
-                    cursor.execute(
-                        """
-                        UPDATE memos_fts SET content = ?, category = ?, tags = ?
-                        WHERE id = ?
-                    """,
-                        (row["content"], row["category"], row["tags"], memo_id),
-                    )
-
                     conn.commit()
                     memo = {
                         "id": row["id"],
