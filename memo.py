@@ -440,12 +440,16 @@ class MemoStore:
                     memo_data = {
                         "id": memo_id,
                         "content": text,
+                        "text": text,
                         "category": category,
                         "tags": sanitized_tags,
                         "status": status,
                         "priority": 0,
                         "created_at": created_at,
+                        "created": created_at,
                         "updated_at": updated_at,
+                        "edited": updated_at,
+                        "timestamp": created_at,
                         "checksum": checksum,
                     }
                     cache.put(f"memo:{memo_id}", memo_data)

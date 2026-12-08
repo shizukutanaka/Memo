@@ -125,6 +125,32 @@ class TestMemoStore:
         assert memo["id"] == added["id"]
         assert memo["content"] == sample_memo_data["content"]
 
+    def test_duplicate_memo_is_independent_of_original(self, store):
+        original = store.add("original text", tags=["alpha", "beta"], category="work")
+
+        duplicate = store.duplicate_memo(original["id"])
+
+        assert duplicate is not None
+        assert duplicate["id"] != original["id"]
+        assert duplicate["text"] == "original text"
+        assert duplicate["tags"] == ["alpha", "beta"]
+        assert duplicate["category"] == "work"
+
+        store.edit(original["id"], "original edited", new_tags=["original-only"])
+        duplicate_after_original_edit = store.get_by_id(duplicate["id"])
+        assert duplicate_after_original_edit["text"] == "original text"
+        assert duplicate_after_original_edit["tags"] == ["alpha", "beta"]
+
+        store.edit(duplicate["id"], "duplicate edited", new_tags=["duplicate-only"])
+        original_after_duplicate_edit = store.get_by_id(original["id"])
+        assert original_after_duplicate_edit["text"] == "original edited"
+        assert original_after_duplicate_edit["tags"] == ["original-only"]
+
+        assert store.delete(original["id"]) is True
+        duplicate_after_original_delete = store.get_by_id(duplicate["id"])
+        assert duplicate_after_original_delete is not None
+        assert duplicate_after_original_delete["text"] == "duplicate edited"
+
     def test_update_memo(self, store, sample_memo_data):
         """Test updating memo content."""
         added = add_memo(store, sample_memo_data)
