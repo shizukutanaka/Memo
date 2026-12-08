@@ -43,6 +43,10 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 
+class _RemoteReadError(Exception):
+    pass
+
+
 @dataclass
 class SyncMetadata:
     """Metadata for tracking sync state."""
@@ -185,7 +189,9 @@ class LocalSyncTarget(SyncTarget):
             }
         except Exception as e:
             self.logger.error(f"Get metadata failed for {remote_path}: {e}")
-            return None
+            raise _RemoteReadError(
+                f"Failed to inspect remote file: {remote_path}"
+            ) from e
 
 
 class WebDAVSyncTarget(SyncTarget):
@@ -350,10 +356,18 @@ class WebDAVSyncTarget(SyncTarget):
                     "size": int(response.headers.get("Content-Length", 0)),
                     "mtime": response.headers.get("Last-Modified"),
                 }
-            return None
+            if response.status_code in [404, 410]:
+                return None
+            raise _RemoteReadError(
+                f"Metadata lookup failed for {remote_path}: {response.status_code}"
+            )
+        except _RemoteReadError:
+            raise
         except Exception as e:
             self.logger.error(f"Get metadata failed for {remote_path}: {e}")
-            return None
+            raise _RemoteReadError(
+                f"Failed to inspect remote file: {remote_path}"
+            ) from e
 
 
 class CloudSyncManager:
@@ -445,7 +459,8 @@ class CloudSyncManager:
 
         remote_temp = self.sync_dir / f".remote-{memo_id}.{temp_suffix}"
         if not self.sync_target.download_file(remote_file, remote_temp):
-            return None
+            remote_temp.unlink(missing_ok=True)
+            raise _RemoteReadError(f"Failed to download remote file: {remote_file}")
 
         remote_json = None
         try:

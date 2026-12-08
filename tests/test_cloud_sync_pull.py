@@ -73,6 +73,144 @@ def set_store_updated_at(store, memo_id: str, updated_at: str) -> None:
     conn.close()
 
 
+class FailDownloadOnceTarget(LocalSyncTarget):
+    def __init__(self, sync_dir: Path, failing_suffix: str):
+        super().__init__(sync_dir)
+        self.failing_suffix = failing_suffix
+        self.failed = False
+
+    def download_file(self, remote_path: str, local_path: Path) -> bool:
+        if not self.failed and remote_path.endswith(self.failing_suffix):
+            self.failed = True
+            return False
+        return super().download_file(remote_path, local_path)
+
+
+def remote_memo_payload(memo_id: str, content: str, updated_at: str) -> dict:
+    return {
+        "id": memo_id,
+        "content": content,
+        "tags": ["sync"],
+        "category": "remote",
+        "status": "active",
+        "created_at": "2026-01-01T00:00:00+00:00",
+        "updated_at": updated_at,
+    }
+
+
+def test_push_does_not_overwrite_remote_when_memo_read_is_interrupted(store, temp_dir):
+    remote_dir = temp_dir / "remote"
+    memo = store.add("local older edit")
+    memo_id = memo["id"]
+    set_store_updated_at(store, memo_id, "2026-01-01T00:00:00+00:00")
+
+    remote_file = remote_dir / "memos" / f"{memo_id}.json"
+    remote_file.parent.mkdir(parents=True, exist_ok=True)
+    remote_file.write_text(
+        json.dumps(
+            remote_memo_payload(
+                memo_id, "remote newer edit", "2026-01-02T00:00:00+00:00"
+            )
+        ),
+        encoding="utf-8",
+    )
+
+    manager = CloudSyncManager(
+        store, FailDownloadOnceTarget(remote_dir, ".json"), temp_dir / "sync-state"
+    )
+
+    assert manager.push() == (0, 0)
+    assert manager.push() == (0, 0)
+
+    pushed_memo = json.loads(remote_file.read_text(encoding="utf-8"))
+    assert pushed_memo["content"] == "remote newer edit"
+    assert pushed_memo["updated_at"] == "2026-01-02T00:00:00+00:00"
+
+
+def test_push_does_not_resurrect_memo_when_tombstone_read_is_interrupted(store, temp_dir):
+    remote_dir = temp_dir / "remote"
+    memo = store.add("locally stale memo")
+    memo_id = memo["id"]
+    set_store_updated_at(store, memo_id, "2026-01-01T00:00:00+00:00")
+
+    tombstone_file = remote_dir / "memos" / f"{memo_id}.tombstone"
+    tombstone_file.parent.mkdir(parents=True, exist_ok=True)
+    tombstone_file.write_text(
+        json.dumps({"id": memo_id, "deleted_at": "2026-01-02T00:00:00+00:00"}),
+        encoding="utf-8",
+    )
+
+    manager = CloudSyncManager(
+        store, FailDownloadOnceTarget(remote_dir, ".tombstone"), temp_dir / "sync-state"
+    )
+
+    assert manager.push() == (0, 0)
+    assert manager.push() == (0, 0)
+    assert not (remote_dir / "memos" / f"{memo_id}.json").exists()
+    assert tombstone_file.exists()
+
+
+def test_interrupted_memo_read_does_not_complete_delete_early(store, temp_dir):
+    remote_dir = temp_dir / "remote"
+    state_dir = temp_dir / "sync-state"
+    manager = CloudSyncManager(store, LocalSyncTarget(remote_dir), state_dir)
+    memo = store.add("memo deleted locally")
+    memo_id = memo["id"]
+    assert manager.push() == (1, 0)
+    assert store.delete(memo_id) is True
+
+    interrupted_manager = CloudSyncManager(
+        store, FailDownloadOnceTarget(remote_dir, ".json"), state_dir
+    )
+
+    assert interrupted_manager.push() == (0, 0)
+    assert memo_id in store._get_memo_deletions()
+    assert (remote_dir / "memos" / f"{memo_id}.json").exists()
+    assert not (remote_dir / "memos" / f"{memo_id}.tombstone").exists()
+
+    assert manager.push() == (0, 1)
+    assert memo_id not in store._get_memo_deletions()
+    assert not (remote_dir / "memos" / f"{memo_id}.json").exists()
+    assert (remote_dir / "memos" / f"{memo_id}.tombstone").exists()
+
+
+def test_pull_does_not_ignore_tombstone_when_read_is_interrupted(store, temp_dir):
+    remote_dir = temp_dir / "remote"
+    memo = store.add("memo deleted remotely")
+    memo_id = memo["id"]
+    set_store_updated_at(store, memo_id, "2026-01-01T00:00:00+00:00")
+    get_cache().invalidate()
+
+    remote_file = remote_dir / "memos" / f"{memo_id}.json"
+    remote_file.parent.mkdir(parents=True, exist_ok=True)
+    remote_file.write_text(
+        json.dumps(
+            remote_memo_payload(
+                memo_id, "stale remote memo", "2026-01-01T00:00:00+00:00"
+            )
+        ),
+        encoding="utf-8",
+    )
+    tombstone_file = remote_dir / "memos" / f"{memo_id}.tombstone"
+    tombstone_file.write_text(
+        json.dumps({"id": memo_id, "deleted_at": "2026-01-02T00:00:00+00:00"}),
+        encoding="utf-8",
+    )
+
+    interrupted_manager = CloudSyncManager(
+        store, FailDownloadOnceTarget(remote_dir, ".tombstone"), temp_dir / "sync-state"
+    )
+
+    assert interrupted_manager.pull() == (0, 0)
+    assert store.get_by_id(memo_id) is not None
+
+    manager = CloudSyncManager(
+        store, LocalSyncTarget(remote_dir), temp_dir / "sync-state"
+    )
+    assert manager.pull() == (1, 1)
+    assert store.get_by_id(memo_id) is None
+
+
 def test_push_does_not_overwrite_newer_remote_edit(store, temp_dir, caplog):
     remote_dir = temp_dir / "remote"
     manager = CloudSyncManager(
