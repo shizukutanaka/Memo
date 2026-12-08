@@ -1274,7 +1274,7 @@ class MemoService:
             raise RuntimeError("Database connection not available")
 
         terms = query.split()
-        if not terms:
+        if not terms or "\x00" in query:
             return []
         fts_query = " ".join(self._quote_fts5_term(term) for term in terms)
 
