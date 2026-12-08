@@ -697,8 +697,8 @@ class MemoStore:
             if tags:
                 tag_conditions = []
                 for tag in tags:
-                    tag_conditions.append("tags LIKE ?")
-                    params.append(f"%{tag}%")
+                    tag_conditions.append("instr(',' || tags || ',', ',' || ? || ',') > 0")
+                    params.append(tag)
                 query += " AND (" + " OR ".join(tag_conditions) + ")"
 
             query += " ORDER BY created_at DESC, id ASC"
@@ -807,8 +807,8 @@ class MemoStore:
             if tags:
                 tag_conditions = []
                 for tag in tags:
-                    tag_conditions.append("m.tags LIKE ?")
-                    params.append(f"%{tag}%")
+                    tag_conditions.append("instr(',' || m.tags || ',', ',' || ? || ',') > 0")
+                    params.append(tag)
                 sql += " AND (" + " OR ".join(tag_conditions) + ")"
 
             # Order by BM25 rank and recency
@@ -890,8 +890,8 @@ class MemoStore:
         if tags:
             tag_conditions = []
             for tag in tags:
-                tag_conditions.append("tags LIKE ?")
-                params.append(f"%{tag}%")
+                tag_conditions.append("instr(',' || tags || ',', ',' || ? || ',') > 0")
+                params.append(tag)
             sql += " AND (" + " OR ".join(tag_conditions) + ")"
 
         sql += " ORDER BY updated_at DESC, id ASC"

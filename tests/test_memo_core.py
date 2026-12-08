@@ -276,6 +276,27 @@ class TestMemoStore:
         assert [memo["id"] for memo in store.search_by_tag("work")] == [added["id"]]
         assert not store.search_by_tag(" work ")
 
+    def test_tag_filters_match_complete_tags(self, store):
+        """List/search tag filters use stored tag boundaries like tag search does."""
+        lower = store.add("tagfilterprobe lower xy", tags=["work"])
+        upper = store.add("tagfilterprobe upper xy", tags=["Work"])
+        extended = store.add("tagfilterprobe extended xy", tags=["workout"])
+        spaced = store.add("tagfilterprobe spaced xy", tags=[" work "])
+        expected = {lower["id"], spaced["id"]}
+
+        def ids(results):
+            return {memo["id"] for memo in results}
+
+        assert ids(store.search_by_tag("work")) == expected
+        for results in (
+            store.list_all(limit=10, tags=["work"]),
+            store.search("tagfilterprobe", tags=["work"]),
+            store.search("xy", tags=["work"]),
+        ):
+            assert ids(results) == expected
+            assert upper["id"] not in ids(results)
+            assert extended["id"] not in ids(results)
+
     def test_delete_memo(self, store, sample_memo_data):
         """Test deleting a memo.
 
