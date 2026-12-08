@@ -2571,6 +2571,11 @@ def export_memos(memos: List[Dict], format_type: str) -> str:
         writer.writeheader()
         for memo in memos:
             memo_copy = memo.copy()
+            memo_copy["timestamp"] = (
+                memo.get("created_at") or memo.get("created") or memo.get("timestamp", "")
+            )
+            memo_copy["text"] = memo.get("content") or memo.get("text", "")
+            memo_copy["edited"] = memo.get("updated_at") or memo.get("edited", "")
             memo_copy["tags"] = ", ".join(memo.get("tags", []))
             writer.writerow(memo_copy)
         return output.getvalue()
