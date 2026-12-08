@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from cloud_sync import CloudSyncManager, LocalSyncTarget, create_local_sync
 from memo import MemoStore
+from memo_performance import get_cache
 
 
 @pytest.fixture
@@ -122,3 +123,84 @@ def test_push_uploads_local_edit_when_it_is_newer_than_remote(store, temp_dir):
     pushed_memo = json.loads(remote_file.read_text(encoding="utf-8"))
     assert pushed_memo["content"] == "local newer edit"
     assert pushed_memo["updated_at"] == "2026-01-02T00:00:00+00:00"
+
+
+def test_push_propagates_local_delete_and_pull_does_not_resurrect(store, temp_dir):
+    remote_dir = temp_dir / "remote"
+    manager = CloudSyncManager(
+        store, LocalSyncTarget(remote_dir), temp_dir / "sync-state"
+    )
+    memo = store.add("memo deleted locally")
+    memo_id = memo["id"]
+    assert manager.push() == (1, 0)
+
+    assert store.delete(memo_id) is True
+    assert manager.push() == (0, 1)
+
+    remote_memo_file = remote_dir / "memos" / f"{memo_id}.json"
+    assert not remote_memo_file.exists()
+    assert (remote_dir / "memos" / f"{memo_id}.tombstone").exists()
+
+    assert manager.pull() == (0, 0)
+    assert store.get_by_id(memo_id) is None
+
+
+def test_delete_propagates_to_second_client_without_resurrection(store, temp_dir, mock_home):
+    remote_dir = temp_dir / "remote"
+    manager_a = CloudSyncManager(
+        store, LocalSyncTarget(remote_dir), temp_dir / "sync-state-a"
+    )
+    memo = store.add("shared memo")
+    memo_id = memo["id"]
+    assert manager_a.push() == (1, 0)
+
+    other_store = MemoStore(data_file=temp_dir / "other.db")
+    get_cache().invalidate()
+    manager_b = CloudSyncManager(
+        other_store, LocalSyncTarget(remote_dir), temp_dir / "sync-state-b"
+    )
+    assert manager_b.pull() == (1, 1)
+    assert other_store.get_by_id(memo_id) is not None
+
+    assert store.delete(memo_id) is True
+    assert manager_a.push() == (0, 1)
+
+    assert manager_b.push() == (0, 0)
+    assert manager_b.pull() == (0, 1)
+    assert other_store.get_by_id(memo_id) is None
+    assert not (remote_dir / "memos" / f"{memo_id}.json").exists()
+
+
+def test_newer_local_edit_survives_remote_deletion(store, temp_dir, mock_home):
+    remote_dir = temp_dir / "remote"
+    manager_a = CloudSyncManager(
+        store, LocalSyncTarget(remote_dir), temp_dir / "sync-state-a"
+    )
+    memo = store.add("shared memo")
+    memo_id = memo["id"]
+    assert manager_a.push() == (1, 0)
+
+    other_store = MemoStore(data_file=temp_dir / "other.db")
+    get_cache().invalidate()
+    manager_b = CloudSyncManager(
+        other_store, LocalSyncTarget(remote_dir), temp_dir / "sync-state-b"
+    )
+    assert manager_b.pull() == (1, 1)
+
+    assert store.delete(memo_id) is True
+    assert manager_a.push() == (0, 1)
+
+    get_cache().invalidate()
+    other_store.edit(memo_id, "edited after remote delete")
+    set_store_updated_at(other_store, memo_id, "2027-01-01T00:00:00+00:00")
+    get_cache().invalidate()
+    assert manager_b.push() == (1, 0)
+
+    remote_memo_file = remote_dir / "memos" / f"{memo_id}.json"
+    assert remote_memo_file.exists()
+    assert not (remote_dir / "memos" / f"{memo_id}.tombstone").exists()
+    pushed_memo = json.loads(remote_memo_file.read_text(encoding="utf-8"))
+    assert pushed_memo["content"] == "edited after remote delete"
+
+    assert manager_b.pull() == (1, 0)
+    assert other_store.get_by_id(memo_id)["content"] == "edited after remote delete"

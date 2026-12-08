@@ -280,6 +280,11 @@ class MemoStore:
                 LOWER(SUBSTR(content, 1, 50))
             );
 
+            CREATE TABLE IF NOT EXISTS memo_deletions (
+                id TEXT PRIMARY KEY,
+                deleted_at DATETIME NOT NULL
+            );
+
             -- Templates table
             CREATE TABLE IF NOT EXISTS templates (
                 id TEXT PRIMARY KEY,
@@ -846,8 +851,8 @@ class MemoStore:
         results = [entry[1] for entry in memo_entries]
         return results
 
-    def delete(self, memo_id: str) -> bool:
-        """Delete a memo by ID using SQLite."""
+    def _delete_memo_record(self, memo_id: str, record_deletion: bool) -> bool:
+        """Delete memo rows, optionally recording the deletion for sync."""
         try:
             conn = sqlite3.connect(str(self.db_path))
             cursor = conn.cursor()
@@ -858,6 +863,14 @@ class MemoStore:
             cursor.execute("DELETE FROM memos WHERE id = ?", (memo_id,))
             deleted = cursor.rowcount > 0
             cursor.execute("DELETE FROM memos_fts WHERE id = ?", (memo_id,))
+            if deleted and record_deletion:
+                cursor.execute(
+                    """
+                    INSERT OR REPLACE INTO memo_deletions (id, deleted_at)
+                    VALUES (?, ?)
+                    """,
+                    (memo_id, datetime.now(timezone.utc).isoformat()),
+                )
 
             conn.commit()
             conn.close()
@@ -872,6 +885,35 @@ class MemoStore:
         except Exception as e:
             self.logger.error(f"Failed to delete memo: {e}")
             return False
+
+    def delete(self, memo_id: str) -> bool:
+        """Delete a memo by ID using SQLite."""
+        return self._delete_memo_record(memo_id, record_deletion=True)
+
+    def _delete_synced_memo(self, memo_id: str) -> bool:
+        """Delete a memo because sync propagated a remote deletion."""
+        return self._delete_memo_record(memo_id, record_deletion=False)
+
+    def _get_memo_deletions(self) -> Dict[str, str]:
+        """Return locally recorded memo deletions as id -> deletion timestamp."""
+        try:
+            conn = sqlite3.connect(str(self.db_path))
+            rows = conn.execute("SELECT id, deleted_at FROM memo_deletions").fetchall()
+            conn.close()
+            return {row[0]: row[1] for row in rows}
+        except Exception as e:
+            self.logger.error(f"Failed to read memo deletions: {e}")
+            return {}
+
+    def _clear_memo_deletion(self, memo_id: str) -> None:
+        """Mark a locally recorded deletion as handled by synchronization."""
+        try:
+            conn = sqlite3.connect(str(self.db_path))
+            conn.execute("DELETE FROM memo_deletions WHERE id = ?", (memo_id,))
+            conn.commit()
+            conn.close()
+        except Exception as e:
+            self.logger.error(f"Failed to clear memo deletion {memo_id}: {e}")
 
     def edit(
         self,

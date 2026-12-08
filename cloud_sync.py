@@ -429,26 +429,62 @@ class CloudSyncManager:
             return parsed.replace(tzinfo=timezone.utc)
         return parsed
 
-    def _read_remote_memo(self, memo_file: str, memo_id: str) -> Optional[Dict[str, Any]]:
-        if self.sync_target.get_file_metadata(memo_file) is None:
+    @staticmethod
+    def _memo_file_path(memo_id: str) -> str:
+        return f"/memos/{memo_id}.json"
+
+    @staticmethod
+    def _tombstone_file_path(memo_id: str) -> str:
+        return f"/memos/{memo_id}.tombstone"
+
+    def _read_remote_json(
+        self, remote_file: str, memo_id: str, temp_suffix: str
+    ) -> Optional[Dict[str, Any]]:
+        if self.sync_target.get_file_metadata(remote_file) is None:
             return None
 
-        remote_temp = self.sync_dir / f".remote-{memo_id}.json"
-        if not self.sync_target.download_file(memo_file, remote_temp):
+        remote_temp = self.sync_dir / f".remote-{memo_id}.{temp_suffix}"
+        if not self.sync_target.download_file(remote_file, remote_temp):
             return None
 
-        remote_memo = None
+        remote_json = None
         try:
             with open(remote_temp, "r", encoding="utf-8") as f:
                 loaded = json.load(f)
             if isinstance(loaded, dict):
-                remote_memo = loaded
+                remote_json = loaded
         except (OSError, json.JSONDecodeError) as e:
-            self.logger.warning(f"Failed to read remote memo {memo_id}: {e}")
+            self.logger.warning(f"Failed to read remote json {memo_id}: {e}")
         finally:
             remote_temp.unlink(missing_ok=True)
 
-        return remote_memo
+        return remote_json
+
+    def _read_remote_memo(self, memo_file: str, memo_id: str) -> Optional[Dict[str, Any]]:
+        return self._read_remote_json(memo_file, memo_id, "memo.json")
+
+    def _read_remote_tombstone(self, memo_id: str) -> Optional[Dict[str, Any]]:
+        return self._read_remote_json(
+            self._tombstone_file_path(memo_id), memo_id, "tombstone"
+        )
+
+    def _write_remote_tombstone(self, memo_id: str, deleted_at: str) -> bool:
+        tombstone_file = self._tombstone_file_path(memo_id)
+        local_temp = self.sync_dir / f"{memo_id}.tombstone"
+        payload = {
+            "id": memo_id,
+            "deleted_at": deleted_at,
+        }
+
+        try:
+            with open(local_temp, "w", encoding="utf-8") as f:
+                json.dump(payload, f, ensure_ascii=False, indent=2)
+            return self.sync_target.upload_file(local_temp, tombstone_file)
+        except Exception as e:
+            self.logger.error(f"Failed to write tombstone for {memo_id}: {e}")
+            return False
+        finally:
+            local_temp.unlink(missing_ok=True)
 
     def push(self) -> Tuple[int, int]:
         """
@@ -467,6 +503,7 @@ class CloudSyncManager:
         try:
             # Get all local memos
             memos = self.store.list_all(limit=1000)
+            memo_ids = {memo["id"] for memo in memos}
 
             for memo in memos:
                 memo_id = memo["id"]
@@ -479,12 +516,24 @@ class CloudSyncManager:
                     continue  # No changes
 
                 # Upload memo as JSON
-                memo_file = f"/memos/{memo_id}.json"
+                memo_file = self._memo_file_path(memo_id)
+                tombstone_file = self._tombstone_file_path(memo_id)
                 local_temp = self.sync_dir / f"{memo_id}.json"
+
+                local_time = self._parse_iso_timestamp(memo.get("updated_at"))
+                remote_tombstone = self._read_remote_tombstone(memo_id)
+                if remote_tombstone:
+                    tombstone_time = self._parse_iso_timestamp(
+                        remote_tombstone.get("deleted_at")
+                    )
+                    if tombstone_time and (not local_time or tombstone_time >= local_time):
+                        self.logger.info(
+                            "Skipping push for %s: remote deletion is newer", memo_id
+                        )
+                        continue
 
                 remote_memo = self._read_remote_memo(memo_file, memo_id)
                 if remote_memo:
-                    local_time = self._parse_iso_timestamp(memo.get("updated_at"))
                     remote_time = self._parse_iso_timestamp(remote_memo.get("updated_at"))
                     if local_time and remote_time and remote_time > local_time:
                         self.logger.warning(
@@ -502,11 +551,64 @@ class CloudSyncManager:
                         checksum=checksum,
                         last_sync_time=datetime.now(timezone.utc).isoformat(),
                     )
+                    if remote_tombstone:
+                        if not self.sync_target.delete_file(tombstone_file):
+                            self.logger.warning(
+                                "Failed to remove obsolete tombstone for %s", memo_id
+                            )
 
                 local_temp.unlink(missing_ok=True)
 
+            for memo_id, deleted_at in self.store._get_memo_deletions().items():
+                if memo_id in memo_ids:
+                    self.store._clear_memo_deletion(memo_id)
+                    continue
+
+                deletion_time = self._parse_iso_timestamp(deleted_at)
+                if not deletion_time:
+                    self.logger.warning("Skipping deletion for %s: invalid timestamp", memo_id)
+                    continue
+
+                memo_file = self._memo_file_path(memo_id)
+                remote_memo = self._read_remote_memo(memo_file, memo_id)
+                if remote_memo:
+                    remote_time = self._parse_iso_timestamp(remote_memo.get("updated_at"))
+                    if not remote_time:
+                        self.logger.warning(
+                            "Skipping deletion for %s: remote timestamp is invalid", memo_id
+                        )
+                        continue
+                    if remote_time > deletion_time:
+                        self.logger.warning(
+                            "Keeping remote memo %s: remote version is newer than deletion",
+                            memo_id,
+                        )
+                        self.store._clear_memo_deletion(memo_id)
+                        continue
+
+                remote_tombstone = self._read_remote_tombstone(memo_id)
+                tombstone_ready = False
+                if remote_tombstone:
+                    tombstone_time = self._parse_iso_timestamp(
+                        remote_tombstone.get("deleted_at")
+                    )
+                    tombstone_ready = bool(tombstone_time and tombstone_time >= deletion_time)
+
+                if not tombstone_ready:
+                    tombstone_ready = self._write_remote_tombstone(memo_id, deleted_at)
+
+                if not tombstone_ready:
+                    continue
+
+                if remote_memo:
+                    if self.sync_target.delete_file(memo_file):
+                        deleted += 1
+                        self.store._clear_memo_deletion(memo_id)
+                else:
+                    self.store._clear_memo_deletion(memo_id)
+
             self._save_metadata()
-            self.logger.info(f"Push complete: {uploaded} uploaded")
+            self.logger.info(f"Push complete: {uploaded} uploaded, {deleted} deleted")
 
         except Exception as e:
             self.logger.error(f"Push failed: {e}")
@@ -529,11 +631,35 @@ class CloudSyncManager:
 
         try:
             remote_files = self.sync_target.list_files("/memos/")
+            memo_files = []
+            tombstones: Dict[str, Dict[str, Any]] = {}
 
             for remote_file in remote_files:
-                if not remote_file.endswith(".json"):
+                memo_id = Path(remote_file).stem
+                if remote_file.endswith(".tombstone"):
+                    tombstone = self._read_remote_json(remote_file, memo_id, "tombstone")
+                    if tombstone and tombstone.get("id") == memo_id:
+                        tombstones[memo_id] = tombstone
+                elif remote_file.endswith(".json"):
+                    memo_files.append(remote_file)
+
+            for memo_id, tombstone in tombstones.items():
+                deletion_time = self._parse_iso_timestamp(tombstone.get("deleted_at"))
+                if not deletion_time:
                     continue
 
+                local_memo = self.store.get_by_id(memo_id)
+                if not local_memo:
+                    self.metadata.pop(memo_id, None)
+                    continue
+
+                local_time = self._parse_iso_timestamp(local_memo.get("updated_at"))
+                if not local_time or deletion_time >= local_time:
+                    if self.store._delete_synced_memo(memo_id):
+                        updated += 1
+                    self.metadata.pop(memo_id, None)
+
+            for remote_file in memo_files:
                 memo_id = Path(remote_file).stem
                 local_file = self.sync_dir / f"{memo_id}.json"
 
@@ -545,17 +671,32 @@ class CloudSyncManager:
                         with open(local_file, "r", encoding="utf-8") as f:
                             remote_memo = json.load(f)
 
+                        remote_time = self._parse_iso_timestamp(remote_memo.get("updated_at"))
+                        tombstone = tombstones.get(memo_id)
+                        if tombstone:
+                            deletion_time = self._parse_iso_timestamp(
+                                tombstone.get("deleted_at")
+                            )
+                            if deletion_time and (not remote_time or deletion_time >= remote_time):
+                                self.logger.debug(
+                                    "Skipping stale remote memo %s: deletion is newer", memo_id
+                                )
+                                local_file.unlink(missing_ok=True)
+                                continue
+
                         # Check for conflicts based on timestamp
                         local_memo = self.store.get_by_id(memo_id)
                         if local_memo:
-                            local_time = datetime.fromisoformat(local_memo.get("updated_at", ""))
-                            remote_time = datetime.fromisoformat(remote_memo.get("updated_at", ""))
+                            local_time = self._parse_iso_timestamp(
+                                local_memo.get("updated_at")
+                            )
 
-                            if remote_time > local_time:
+                            if local_time and remote_time and remote_time > local_time:
                                 # Remote is newer, skip local update for now
                                 # (Would need to implement content update method)
                                 self.logger.debug(f"Remote version newer for {memo_id}")
                                 updated += 1
+
                         else:
                             # New remote memo, import it
                             self.store._add_synced_memo(
