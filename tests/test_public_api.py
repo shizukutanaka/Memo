@@ -236,6 +236,61 @@ class TestBehaviour:
         assert len(other.list_all(limit=0)) == 2
 
     @pytest.mark.parametrize("fmt", ["json", "csv"])
+    def test_reimporting_same_export_does_not_duplicate_memos(
+        self, api_store, test_db_path, fmt
+    ):
+        first = api_store.add("first duplicate probe", tags=["dup"])
+        second = api_store.add("second duplicate probe", tags=["dup"])
+        export_file = test_db_path.parent / f"duplicate-export.{fmt}"
+        export_file.write_text(
+            memo_api.export_memos(api_store.list_all(limit=0), fmt),
+            encoding="utf-8",
+        )
+
+        source_count = memo_api.import_memos(api_store, str(export_file), fmt)
+        other = memo_api.MemoStore(data_file=test_db_path.parent / f"duplicate-{fmt}.db")
+        first_count = memo_api.import_memos(other, str(export_file), fmt)
+        second_count = memo_api.import_memos(other, str(export_file), fmt)
+
+        imported = other.list_all(limit=0)
+        assert source_count == 0
+        assert len(api_store.list_all(limit=0)) == 2
+        assert first_count == 2
+        assert second_count == 0
+        assert len(imported) == 2
+        assert {memo["id"] for memo in imported} == {first["id"], second["id"]}
+
+    def test_import_same_text_with_distinct_ids_imports_both(
+        self, api_store, test_db_path
+    ):
+        import_file = test_db_path.parent / "distinct-ids.json"
+        import_file.write_text(
+            json.dumps([
+                {
+                    "id": "distinct-import-id-one",
+                    "text": "same legitimate memo text",
+                    "created_at": "2024-01-01T00:00:00+00:00",
+                },
+                {
+                    "id": "distinct-import-id-two",
+                    "text": "same legitimate memo text",
+                    "created_at": "2024-01-01T00:00:00+00:00",
+                },
+            ]),
+            encoding="utf-8",
+        )
+
+        count = memo_api.import_memos(api_store, str(import_file), "json")
+
+        imported = api_store.list_all(limit=0)
+        assert count == 2
+        assert len(imported) == 2
+        assert {memo["id"] for memo in imported} == {
+            "distinct-import-id-one",
+            "distinct-import-id-two",
+        }
+
+    @pytest.mark.parametrize("fmt", ["json", "csv"])
     def test_export_import_round_trip_preserves_timestamps(
         self, api_store, test_db_path, fmt
     ):
