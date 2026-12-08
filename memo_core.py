@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Any
 from contextlib import contextmanager
 import logging
+from collections import OrderedDict
 
 from config import Config
 
@@ -217,9 +218,12 @@ class MemoStorage:
 class MemoCollection:
     """Collection of memos with advanced operations."""
 
+    _PAGINATION_SNAPSHOT_LIMIT = 8
+
     def __init__(self, storage: MemoStorage):
         self.storage = storage
         self.logger = logging.getLogger(f"{__name__}.{self.__class__.__name__}")
+        self._pagination_snapshots = OrderedDict()
 
     def add_memo_from_dict(self, data: Dict[str, Any]) -> Optional[MemoCore]:
         """Add memo from dictionary data."""
@@ -265,9 +269,26 @@ class MemoCollection:
         """Delete memo by ID."""
         return self.storage.delete_memo(memo_id)
 
-    def list_memos_paginated(self, page: int = 1, per_page: int = 20, **filters) -> Dict[str, Any]:
-        """List memos with pagination."""
-        all_memos = self.storage.list_memos(limit=0, **filters)
+    def list_memos_paginated(
+        self,
+        page: int = 1,
+        per_page: int = 20,
+        refresh: bool = False,
+        **filters,
+    ) -> Dict[str, Any]:
+        """List memos with pagination.
+
+        Pages for the same filters and page size use a stable snapshot, so
+        concurrent inserts or deletes cannot shift items across page
+        boundaries mid-scan. Pass ``refresh=True`` to start a new snapshot.
+        """
+        key = (per_page, self._freeze_filters(filters))
+        if refresh or key not in self._pagination_snapshots:
+            self._pagination_snapshots[key] = list(self.storage.list_memos(limit=0, **filters))
+        self._pagination_snapshots.move_to_end(key)
+        while len(self._pagination_snapshots) > self._PAGINATION_SNAPSHOT_LIMIT:
+            self._pagination_snapshots.popitem(last=False)
+        all_memos = self._pagination_snapshots[key]
 
         start = (page - 1) * per_page
         end = start + per_page
@@ -279,6 +300,35 @@ class MemoCollection:
             'per_page': per_page,
             'total_pages': (len(all_memos) + per_page - 1) // per_page
         }
+
+    @staticmethod
+    def _freeze_filter_value(value: Any) -> Any:
+        if isinstance(value, dict):
+            return tuple(
+                (key, MemoCollection._freeze_filter_value(item))
+                for key, item in sorted(value.items())
+            )
+        if isinstance(value, (list, tuple)):
+            return tuple(MemoCollection._freeze_filter_value(item) for item in value)
+        if isinstance(value, set):
+            return tuple(
+                sorted(
+                    (MemoCollection._freeze_filter_value(item) for item in value),
+                    key=repr,
+                )
+            )
+        try:
+            hash(value)
+        except TypeError:
+            return repr(value)
+        return value
+
+    @staticmethod
+    def _freeze_filters(filters: Dict[str, Any]) -> tuple:
+        return tuple(
+            (name, MemoCollection._freeze_filter_value(value))
+            for name, value in sorted(filters.items())
+        )
 
     def search_memos_advanced(self, query: str, **options) -> List[MemoCore]:
         """Advanced search with multiple options."""
