@@ -2582,6 +2582,34 @@ def format_memo(
         return f"{c_id}[{memo['id'][:8]}]{c_reset} {c_date}{local_dt.strftime(short_date_format)}{c_reset}{edited_str}{category_str}{links_str}{status_str} - {c_text}{preview_text}{c_reset}"
 
 
+def _export_timestamp(memo: Dict) -> datetime:
+    """Resolve a memo's timestamp for display across record shapes.
+
+    Store records carry "timestamp"; core/search records carry
+    "created_at"/"created" instead (the CSV export branch already
+    accepts both shapes). A missing value falls back to now, matching
+    format_memo; an unparseable value raises, also matching
+    format_memo.
+    """
+    timestamp_str = memo.get("timestamp") or memo.get("created_at") or memo.get("created")
+    if not timestamp_str:
+        return datetime.now(timezone.utc)
+    return datetime.fromisoformat(timestamp_str)
+
+
+def _export_text(memo: Dict) -> str:
+    """Resolve a memo's body across record shapes ("text" or "content")."""
+    return memo.get("text") or memo.get("content") or ""
+
+
+def _export_edited(memo: Dict) -> Optional[datetime]:
+    """Resolve a memo's edited time across record shapes, if any."""
+    edited_str = memo.get("edited") or memo.get("updated_at")
+    if not edited_str:
+        return None
+    return datetime.fromisoformat(edited_str)
+
+
 def export_memos(memos: List[Dict], format_type: str) -> str:
     """Export memos to different formats."""
     if format_type == "json":
@@ -2609,12 +2637,13 @@ def export_memos(memos: List[Dict], format_type: str) -> str:
     elif format_type in ["md", "markdown"]:
         lines = ["# Memos\n"]
         for memo in memos:
-            dt = datetime.fromisoformat(memo["timestamp"])
+            dt = _export_timestamp(memo)
             local_dt = dt.astimezone()
             tags_str = " ".join(f"#{tag}" for tag in memo.get("tags", []))
+            edited_dt = _export_edited(memo)
             edited_str = (
-                f" *(edited {datetime.fromisoformat(memo['edited']).strftime('%Y-%m-%d')})*"
-                if "edited" in memo
+                f" *(edited {edited_dt.strftime('%Y-%m-%d')})*"
+                if edited_dt is not None
                 else ""
             )
 
@@ -2625,7 +2654,7 @@ def export_memos(memos: List[Dict], format_type: str) -> str:
                 lines.append(f"**Status:** {memo['status']}\n")
             if tags_str:
                 lines.append(f"**Tags:** {tags_str}\n")
-            lines.append(f"\n{memo['text']}\n")
+            lines.append(f"\n{_export_text(memo)}\n")
 
         return "\n".join(lines)
 
@@ -2650,14 +2679,15 @@ def export_memos(memos: List[Dict], format_type: str) -> str:
     <h1>Memos Export</h1>"""]
 
         for memo in memos:
-            dt = datetime.fromisoformat(memo["timestamp"])
+            dt = _export_timestamp(memo)
             local_dt = dt.astimezone()
-            edited_str = f" (edited {datetime.fromisoformat(memo['edited']).strftime('%Y-%m-%d')})"
+            edited_dt = _export_edited(memo)
 
             html_parts.append('<div class="memo">')
             html_parts.append(f'<div class="memo-header">')
             html_parts.append(f'{local_dt.strftime("%Y-%m-%d %H:%M")}')
-            if "edited" in memo:
+            if edited_dt is not None:
+                edited_str = f" (edited {edited_dt.strftime('%Y-%m-%d')})"
                 html_parts.append(f"<span>{edited_str}</span>")
             if memo.get("category", "default") != "default":
                 html_parts.append(f'<span class="tag category">{memo["category"]}</span>')
@@ -2666,7 +2696,7 @@ def export_memos(memos: List[Dict], format_type: str) -> str:
             for tag in memo.get("tags", []):
                 html_parts.append(f'<span class="tag">#{tag}</span>')
             html_parts.append("</div>")
-            html_parts.append(f'<div class="memo-text">{memo["text"]}</div>')
+            html_parts.append(f'<div class="memo-text">{_export_text(memo)}</div>')
             html_parts.append("</div>")
 
         html_parts.append("</body>\n</html>")
@@ -2675,7 +2705,7 @@ def export_memos(memos: List[Dict], format_type: str) -> str:
     elif format_type == "txt":
         lines = []
         for memo in memos:
-            dt = datetime.fromisoformat(memo["timestamp"])
+            dt = _export_timestamp(memo)
             local_dt = dt.astimezone()
             lines.append(f"{'='*60}")
             lines.append(f"Date: {local_dt.strftime('%Y-%m-%d %H:%M')}")
@@ -2685,7 +2715,7 @@ def export_memos(memos: List[Dict], format_type: str) -> str:
                 lines.append(f"Status: {memo['status']}")
             if memo.get("tags"):
                 lines.append(f"Tags: {', '.join(memo['tags'])}")
-            lines.append(f"\n{memo['text']}\n")
+            lines.append(f"\n{_export_text(memo)}\n")
         return "\n".join(lines)
 
     return ""
@@ -2781,7 +2811,11 @@ def import_memos(
             suggestion="Split the import file into smaller files and import them separately",
         )
 
-    with open(file_path, "r", encoding="utf-8", newline="") as f:
+    # utf-8-sig decodes plain UTF-8 identically and strips a leading BOM
+    # when present: a CSV saved by a spreadsheet app otherwise yields a
+    # first header of "\ufefftext", so every row silently imports as
+    # text-less and the whole file drops to a count of zero.
+    with open(file_path, "r", encoding="utf-8-sig", newline="") as f:
         if format_type == "json":
             try:
                 data = json.load(f)
@@ -2807,10 +2841,16 @@ def import_memos(
 
             for index, item in enumerate(data, 1):
                 if not isinstance(item, dict):
+                    log_skipped_import(
+                        f"JSON entry {index}", "entry is not a memo object"
+                    )
                     continue
 
                 text = valid_import_text(item.get("content"), item.get("text"))
                 if text is None:
+                    log_skipped_import(
+                        f"JSON entry {index}", "entry has no text field"
+                    )
                     continue
 
                 raw_tags = item.get("tags", [])
