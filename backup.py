@@ -35,6 +35,15 @@ MAX_RESTORE_TOTAL_SIZE = 32 * 1024 * 1024
 MAX_VERIFY_MEMBER_SIZE = MAX_RESTORE_MEMBER_SIZE
 MAX_VERIFY_TOTAL_SIZE = MAX_RESTORE_TOTAL_SIZE
 
+# backup_metadata.json is a small index the app writes itself (one
+# short entry per backed-up file), but readers used to decompress it
+# whole with zf.read(): a crafted archive can hide a metadata member
+# that expands to hundreds of MiB. Metadata reads are therefore
+# bounded too, at the same 32 MiB scale: that still leaves room for
+# on the order of a hundred thousand file entries, far beyond any
+# realistic backup.
+MAX_BACKUP_METADATA_SIZE = 32 * 1024 * 1024
+
 
 class BackupManager:
     """Handle backup and restore operations for memo data."""
@@ -101,6 +110,35 @@ class BackupManager:
                     tmp_path.unlink()
             raise
 
+    def _read_backup_metadata(self, zf: zipfile.ZipFile):
+        """Read and parse backup_metadata.json with a size bound.
+
+        The declared size is checked up front and the read itself
+        counts actual bytes against MAX_BACKUP_METADATA_SIZE, the
+        same belt-and-suspenders shape as the restore and
+        verification bounds (declared sizes can under-report).
+        Raises ValueError when the member expands past the limit;
+        KeyError and json.JSONDecodeError propagate as before.
+        """
+        info = zf.getinfo("backup_metadata.json")
+        if info.file_size > MAX_BACKUP_METADATA_SIZE:
+            raise ValueError(
+                f"backup_metadata.json declares {info.file_size} bytes, "
+                f"over the {MAX_BACKUP_METADATA_SIZE} byte metadata limit"
+            )
+        chunks: List[bytes] = []
+        total = 0
+        with zf.open(info) as stream:
+            for chunk in iter(lambda: stream.read(65536), b""):
+                total += len(chunk)
+                if total > MAX_BACKUP_METADATA_SIZE:
+                    raise ValueError(
+                        "backup_metadata.json expands past the "
+                        f"{MAX_BACKUP_METADATA_SIZE} byte metadata limit"
+                    )
+                chunks.append(chunk)
+        return json.loads(b"".join(chunks))
+
     def list_backups(self) -> List[Dict]:
         """List all available backups."""
         backups = []
@@ -109,7 +147,7 @@ class BackupManager:
             try:
                 with zipfile.ZipFile(backup_file, 'r') as zf:
                     if "backup_metadata.json" in zf.namelist():
-                        metadata = json.loads(zf.read("backup_metadata.json"))
+                        metadata = self._read_backup_metadata(zf)
                         files_meta = metadata.get("files", [])
                         total_files = len(files_meta) if isinstance(files_meta, list) else 0
                         checksum = metadata.get("aggregate_checksum") or metadata.get("checksum")
@@ -139,7 +177,7 @@ class BackupManager:
                             "files": [],
                             "checksum": None,
                         })
-            except (zipfile.BadZipFile, json.JSONDecodeError) as exc:
+            except (zipfile.BadZipFile, json.JSONDecodeError, ValueError) as exc:
                 self.logger.warning("Failed to read backup %s: %s", backup_file, exc)
                 continue
 
@@ -158,8 +196,8 @@ class BackupManager:
             metadata = None
             if "backup_metadata.json" in zf.namelist():
                 try:
-                    metadata = json.loads(zf.read("backup_metadata.json"))
-                except json.JSONDecodeError:
+                    metadata = self._read_backup_metadata(zf)
+                except (json.JSONDecodeError, ValueError):
                     metadata = None
 
             files_meta = metadata.get("files") if isinstance(metadata, dict) else None
@@ -215,8 +253,8 @@ class BackupManager:
             metadata = None
             if "backup_metadata.json" in zf.namelist():
                 try:
-                    metadata = json.loads(zf.read("backup_metadata.json"))
-                except json.JSONDecodeError:
+                    metadata = self._read_backup_metadata(zf)
+                except (json.JSONDecodeError, ValueError):
                     metadata = None
 
             file_entries = []
@@ -334,15 +372,57 @@ class BackupManager:
 
         try:
             with zipfile.ZipFile(backup_file, "r") as zf:
-                corrupted_file = zf.testzip()
-                if corrupted_file:
-                    issues.append(f"Corrupted file detected in archive: {corrupted_file}")
+                # testzip() decompresses every member in full, so its
+                # work has to be bounded before it runs, not after:
+                # sweep the declared member sizes first. Declared
+                # sizes are a hard bound on what reading a member can
+                # yield (the zip reader stops at the declared size,
+                # after which the CRC check fails), so an archive
+                # whose declared sizes fit the verification limits
+                # cannot make testzip expand more than
+                # MAX_VERIFY_TOTAL_SIZE of data in total. The
+                # metadata member is excluded here; it carries its
+                # own bound (MAX_BACKUP_METADATA_SIZE) below.
+                declared_total = 0
+                oversize_info = None
+                for info in zf.infolist():
+                    if info.filename == "backup_metadata.json":
+                        continue
+                    if info.file_size > MAX_VERIFY_MEMBER_SIZE:
+                        oversize_info = info
+                        break
+                    declared_total += info.file_size
+                if oversize_info is not None:
+                    issues.append(
+                        f"File too large to verify: {oversize_info.filename} "
+                        f"declares {oversize_info.file_size} bytes, over the "
+                        f"{MAX_VERIFY_MEMBER_SIZE} byte per-file "
+                        "verification limit"
+                    )
+                elif declared_total > MAX_VERIFY_TOTAL_SIZE:
+                    issues.append(
+                        "Archive too large to verify: members declare "
+                        f"{declared_total} bytes in total, over the "
+                        f"{MAX_VERIFY_TOTAL_SIZE} byte verification limit"
+                    )
+                else:
+                    corrupted_file = zf.testzip()
+                    if corrupted_file:
+                        issues.append(f"Corrupted file detected in archive: {corrupted_file}")
 
                 if "backup_metadata.json" not in zf.namelist():
                     issues.append("Missing backup_metadata.json")
                     return False, issues
 
-                metadata = json.loads(zf.read("backup_metadata.json"))
+                try:
+                    metadata = self._read_backup_metadata(zf)
+                except ValueError:
+                    issues.append(
+                        "backup_metadata.json too large to verify: expands "
+                        f"past the {MAX_BACKUP_METADATA_SIZE} byte "
+                        "metadata limit"
+                    )
+                    return False, issues
                 files_meta = metadata.get("files", [])
                 aggregate_hasher = hashlib.sha256()
 
