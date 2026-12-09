@@ -44,6 +44,16 @@ MAX_VERIFY_TOTAL_SIZE = MAX_RESTORE_TOTAL_SIZE
 # realistic backup.
 MAX_BACKUP_METADATA_SIZE = 32 * 1024 * 1024
 
+# Display bounds for values that reach the terminal through the CLI
+# describe listing. The app writes file names that are basenames of
+# its own data files, so no legitimate name approaches the
+# filesystem's 255-byte component limit, and it writes checksums that
+# are sha256 hex digests (64 chars). A metadata value outside those
+# shapes is not something the app produced and must not be printed
+# as if it were.
+MAX_DISPLAY_NAME_LENGTH = 255
+MAX_DISPLAY_CHECKSUM_LENGTH = 128
+
 
 class BackupManager:
     """Handle backup and restore operations for memo data."""
@@ -140,6 +150,22 @@ class BackupManager:
         return json.loads(b"".join(chunks))
 
     @staticmethod
+    def _normalize_iso_datetime(value) -> Optional[str]:
+        """Return a datetime string's canonical ISO form, or None.
+
+        Anything that is not a non-empty ISO-format string (crafted
+        or partial metadata) normalizes to None = unknown, so a raw
+        value can never pose as a real date or carry terminal escape
+        sequences into printed output.
+        """
+        if isinstance(value, str) and value:
+            try:
+                return datetime.fromisoformat(value).isoformat()
+            except ValueError:
+                return None
+        return None
+
+    @staticmethod
     def _normalize_created(metadata) -> Optional[str]:
         """Return metadata's "created" as a canonical ISO string, or None.
 
@@ -154,13 +180,70 @@ class BackupManager:
         """
         if not isinstance(metadata, dict):
             return None
-        created_raw = metadata.get("created")
-        if isinstance(created_raw, str) and created_raw:
-            try:
-                return datetime.fromisoformat(created_raw).isoformat()
-            except ValueError:
+        return BackupManager._normalize_iso_datetime(metadata.get("created"))
+
+    @staticmethod
+    def _normalize_display_name(value) -> Optional[str]:
+        """Return a file name that is safe to print, or None.
+
+        Names reach the terminal through the CLI describe listing, so
+        a crafted metadata (or archive member) name must not carry
+        control characters: ESC sequences rewrite the screen and a
+        newline injects fake listing lines. Anything that is not a
+        plausible file name normalizes to None and prints as "-".
+        """
+        if not isinstance(value, str) or not value:
+            return None
+        if len(value) > MAX_DISPLAY_NAME_LENGTH:
+            return None
+        if any(ord(ch) < 0x20 or 0x7F <= ord(ch) <= 0x9F for ch in value):
+            return None
+        return value
+
+    @staticmethod
+    def _normalize_display_checksum(value) -> Optional[str]:
+        """Return a checksum that is safe to print, or None.
+
+        The app only ever writes hex digests; anything else found in
+        metadata is not a checksum and must not pose as one in
+        printed output.
+        """
+        if not isinstance(value, str) or not value:
+            return None
+        if len(value) > MAX_DISPLAY_CHECKSUM_LENGTH:
+            return None
+        if any(ch not in "0123456789abcdefABCDEF" for ch in value):
+            return None
+        return value
+
+    def _normalize_file_entry(self, entry) -> Optional[Dict]:
+        """Return one metadata "files" entry made safe to display.
+
+        describe_backup's result is printed verbatim by the CLI, so
+        the nested metadata entries need the same treatment "created"
+        got: each field is validated on its own and an implausible
+        value becomes None (printed as "-") instead of reaching the
+        terminal raw. A bare string entry is tolerated as a name-only
+        entry (the same tolerance get_backup_index applies); anything
+        else that is not an object carries no displayable fields and
+        normalizes to None.
+        """
+        if isinstance(entry, str):
+            name = self._normalize_display_name(entry)
+            if name is None:
                 return None
-        return None
+            return {"name": name, "bytes": None, "checksum": None, "modified": None}
+        if not isinstance(entry, dict):
+            return None
+        size = entry.get("bytes")
+        if isinstance(size, bool) or not isinstance(size, int) or size < 0:
+            size = None
+        return {
+            "name": self._normalize_display_name(entry.get("name")),
+            "bytes": size,
+            "checksum": self._normalize_display_checksum(entry.get("checksum")),
+            "modified": self._normalize_iso_datetime(entry.get("modified")),
+        }
 
     def list_backups(self) -> List[Dict]:
         """List all available backups."""
@@ -171,6 +254,20 @@ class BackupManager:
                 with zipfile.ZipFile(backup_file, 'r') as zf:
                     if "backup_metadata.json" in zf.namelist():
                         metadata = self._read_backup_metadata(zf)
+                        if not isinstance(metadata, dict):
+                            # A metadata JSON that parses to a
+                            # non-object has no "files"/"created" to
+                            # read; the .get() calls below used to
+                            # raise AttributeError and take down the
+                            # whole listing for every backup. Treat it
+                            # like unparseable metadata (the ValueError
+                            # is caught below: warn and skip this one
+                            # backup). describe_backup can still
+                            # describe such an archive from its
+                            # members, so nothing is lost.
+                            raise ValueError(
+                                "backup_metadata.json is not a JSON object"
+                            )
                         files_meta = metadata.get("files", [])
                         total_files = len(files_meta) if isinstance(files_meta, list) else 0
                         checksum = metadata.get("aggregate_checksum") or metadata.get("checksum")
@@ -288,12 +385,33 @@ class BackupManager:
                     continue
                 file_entries.append(
                     {
-                        "name": info.filename,
+                        # Member names come from the archive itself,
+                        # so they get the same display treatment as
+                        # metadata names (see _normalize_display_name):
+                        # a crafted member name could otherwise carry
+                        # terminal escapes into the CLI listing.
+                        "name": self._normalize_display_name(info.filename),
                         "compressed": info.compress_size,
                         "uncompressed": info.file_size,
                         "modified": datetime(*info.date_time, tzinfo=timezone.utc).isoformat(),
                     }
                 )
+
+            # Display-ready form of the metadata's file list. The CLI
+            # prints describe results verbatim, so the raw nested
+            # entries must not be its source: a crafted "modified"
+            # posed as a date and carried escapes/newlines into the
+            # terminal, a string "bytes" printed as-is, and a non-dict
+            # entry printed raw. The nested "metadata" entry in the
+            # result stays the faithful parsed copy; "files" is the
+            # normalized display surface, like "created".
+            display_files = []
+            raw_files = metadata.get("files") if isinstance(metadata, dict) else None
+            if isinstance(raw_files, list):
+                for entry in raw_files:
+                    normalized = self._normalize_file_entry(entry)
+                    if normalized is not None:
+                        display_files.append(normalized)
 
         return {
             "name": backup_name,
@@ -304,9 +422,10 @@ class BackupManager:
             # the CLI prints it verbatim, so a crafted "created" could
             # pose as a date or smuggle terminal escapes into the output.
             # The nested "metadata" entry below stays the faithful parsed
-            # copy of the archive's metadata; "created" is the display
-            # surface and is the normalized one.
+            # copy of the archive's metadata; "created" and "files" are
+            # the display surfaces and are the normalized ones.
             "created": self._normalize_created(metadata),
+            "files": display_files,
             "metadata": metadata,
             "entries": file_entries,
         }
@@ -1083,17 +1202,24 @@ if __name__ == "__main__":
         if details.get("created"):
             print(f"Created: {details['created']}")
 
-        metadata = details.get("metadata") or {}
         print("Files:")
-        files_meta = metadata.get("files") or details.get("entries", [])
+        # Print describe_backup's normalized display surfaces only:
+        # "files" (from the archive metadata) or "entries" (from the
+        # archive members). The raw nested "metadata" copy is never
+        # printed here — its unvalidated fields carried terminal
+        # escapes, fake dates and overlong strings into this listing,
+        # and a non-dict metadata crashed the command outright on
+        # .get(). Every value below is either a validated string or
+        # an archive-derived number.
+        files_meta = details.get("files") or details.get("entries", [])
         for entry in files_meta:
-            if isinstance(entry, dict):
-                checksum = entry.get("checksum", "-")
-                size_bytes = entry.get("bytes") or entry.get("uncompressed")
-                modified = entry.get("modified", "-")
-                print(f"  {entry.get('name')}: {size_bytes} bytes, modified {modified}, checksum {checksum}")
-            else:
-                print(f"  {entry}")
+            name = entry.get("name") or "-"
+            size_bytes = entry.get("bytes")
+            if size_bytes is None:
+                size_bytes = entry.get("uncompressed")
+            modified = entry.get("modified") or "-"
+            checksum = entry.get("checksum") or "-"
+            print(f"  {name}: {size_bytes} bytes, modified {modified}, checksum {checksum}")
 
     elif command == "restore":
         if len(sys.argv) < 3:
