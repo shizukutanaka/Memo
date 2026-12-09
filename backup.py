@@ -1148,9 +1148,19 @@ class SyncManager:
 
         try:
             with self.sync_config_file.open("r", encoding="utf-8") as f:
-                return json.load(f)
+                parsed = json.load(f)
         except (IOError, json.JSONDecodeError):
             return None
+
+        # A JSON value that is not an object is not a configuration
+        # this app wrote; treat it like an unreadable file (None)
+        # instead of letting the .get() calls in the CLI status and
+        # directory-resolution paths raise AttributeError on it. The
+        # file is externally suppliable (see the CLI sync status
+        # comment), so its shape cannot be assumed.
+        if not isinstance(parsed, dict):
+            return None
+        return parsed
 
     def sync_to_directory(self, target_dir: Path) -> bool:
         """Sync to a directory (simple file copy)."""
@@ -1281,7 +1291,19 @@ if __name__ == "__main__":
                 except ValueError:
                     created_fmt = created_str or "-"
                 size_mb = backup["size"] / (1024 * 1024)
-                print(f"  {backup['name']} - {created_fmt} ({size_mb:.1f} MB)")
+                # The name is the archive file's own name (its stem),
+                # not a value the app generated: a backup file copied
+                # in from elsewhere can carry control characters in
+                # its file name, and the raw name used to reach the
+                # terminal here — ESC sequences plus an injected fake
+                # listing line. Render it through the same sanitizer
+                # as verify's issue names: the name is the identifier
+                # the user acts on, so it is kept recognizable but
+                # safe (see _sanitize_issue_name). "created" needs no
+                # such treatment: list_backups already normalizes it
+                # to a canonical ISO string or None.
+                safe_name = BackupManager._sanitize_issue_name(backup['name'])
+                print(f"  {safe_name} - {created_fmt} ({size_mb:.1f} MB)")
         else:
             print("No backups found")
 
@@ -1357,12 +1379,18 @@ if __name__ == "__main__":
         print(f"Total backups: {report['total']}")
         print(f"Backups in last {report['recent_days']} days: {report['recent_count']}")
 
+        # The names are the archive files' own names, as in the list
+        # command: render them through _sanitize_issue_name so a
+        # crafted file name cannot inject escapes or fake lines (the
+        # "created" values are list_backups' normalized ISO strings).
         newest = report.get("newest")
         if newest:
-            print(f"Most recent: {newest['name']} ({newest.get('created')})")
+            safe_newest = BackupManager._sanitize_issue_name(newest['name'])
+            print(f"Most recent: {safe_newest} ({newest.get('created')})")
         oldest = report.get("oldest")
         if oldest:
-            print(f"Oldest: {oldest['name']} ({oldest.get('created')})")
+            safe_oldest = BackupManager._sanitize_issue_name(oldest['name'])
+            print(f"Oldest: {safe_oldest} ({oldest.get('created')})")
 
         gap_hours = report.get("gap_hours")
         if gap_hours is not None:
@@ -1439,7 +1467,8 @@ if __name__ == "__main__":
                 print("No directory sync configuration found; specify a path explicitly", file=sys.stderr)
                 sys.exit(1)
 
-            stored_path = (config.get("config") or {}).get("path")
+            stored_section = config.get("config")
+            stored_path = stored_section.get("path") if isinstance(stored_section, dict) else None
             if not stored_path:
                 print("Stored sync configuration is missing a directory path", file=sys.stderr)
                 sys.exit(1)
@@ -1466,12 +1495,28 @@ if __name__ == "__main__":
                 sys.exit(0)
 
             print("Sync configuration:")
-            print(f"  Type: {config.get('type')}")
-            if config.get("config"):
-                for key, value in config["config"].items():
-                    print(f"  {key}: {value}")
-            print(f"  Last sync: {config.get('last_sync') or '-'}")
-            print(f"  Last checksum: {config.get('last_checksum') or '-'}")
+            # Every value printed here comes from sync_config.json, a
+            # data file the app does not solely author: it is one of
+            # the *.json* files a backup archives (so a crafted
+            # backup restores a crafted config) and sync-from copies
+            # it in from an external directory. The raw values used
+            # to reach the terminal — control characters, injected
+            # lines, unbounded length — so render each through the
+            # same sanitizer as the other archive-derived surfaces.
+            # Legitimate values pass through unchanged.
+            print(f"  Type: {BackupManager._sanitize_issue_name(config.get('type'))}")
+            config_section = config.get("config")
+            if isinstance(config_section, dict):
+                for key, value in config_section.items():
+                    safe_key = BackupManager._sanitize_issue_name(key)
+                    safe_value = BackupManager._sanitize_issue_name(value)
+                    print(f"  {safe_key}: {safe_value}")
+            last_sync = config.get('last_sync')
+            safe_sync = BackupManager._sanitize_issue_name(last_sync) if last_sync else '-'
+            print(f"  Last sync: {safe_sync}")
+            last_checksum = config.get('last_checksum')
+            safe_checksum = BackupManager._sanitize_issue_name(last_checksum) if last_checksum else '-'
+            print(f"  Last checksum: {safe_checksum}")
             print(f"Pending changes: {'yes' if sync_manager.has_changes_since_sync() else 'no'}")
 
         elif sync_cmd == "to":
