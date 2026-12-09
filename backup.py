@@ -151,17 +151,25 @@ class BackupManager:
                         files_meta = metadata.get("files", [])
                         total_files = len(files_meta) if isinstance(files_meta, list) else 0
                         checksum = metadata.get("aggregate_checksum") or metadata.get("checksum")
-                        created_str = metadata.get("created")
+                        created_raw = metadata.get("created")
                         created_dt = None
-                        if created_str:
+                        if isinstance(created_raw, str) and created_raw:
                             try:
-                                created_dt = datetime.fromisoformat(created_str)
+                                created_dt = datetime.fromisoformat(created_raw)
                             except ValueError:
                                 created_dt = None
                         backups.append({
                             "name": backup_file.stem,
                             "path": backup_file,
-                            "created": created_dt.isoformat() if created_dt else metadata.get("created"),
+                            # A "created" that is missing, not a string,
+                            # or not ISO format (crafted or partial
+                            # metadata) normalizes to None = unknown.
+                            # Keeping the raw value here used to crash
+                            # the sort below (None/list vs str, and
+                            # fromisoformat's TypeError on non-strings
+                            # escaped the per-file guard) or let an
+                            # unparseable string pose as a real date.
+                            "created": created_dt.isoformat() if created_dt else None,
                             "size": backup_file.stat().st_size,
                             "files": files_meta,
                             "file_count": total_files,
@@ -181,7 +189,12 @@ class BackupManager:
                 self.logger.warning("Failed to read backup %s: %s", backup_file, exc)
                 continue
 
-        return sorted(backups, key=lambda x: x.get("created", ""), reverse=True)
+        # Newest first. Unknown creation times (None) key as "", the
+        # same slot legacy entries without metadata already occupy, so
+        # they land at the end of the listing: an undated backup must
+        # not pose as the newest, and the key is always a string so the
+        # comparison itself can never raise.
+        return sorted(backups, key=lambda x: x.get("created") or "", reverse=True)
 
     def get_backup_index(self, backup_name: str) -> Optional[Dict[str, Any]]:
         """Return normalized file metadata for a backup."""
