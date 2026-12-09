@@ -201,6 +201,34 @@ class BackupManager:
         return value
 
     @staticmethod
+    def _sanitize_issue_name(value, limit: int = MAX_DISPLAY_NAME_LENGTH) -> str:
+        """Render an archive/metadata-derived value safe for an issue string.
+
+        Issue strings are printed verbatim by the CLI, so a crafted
+        name (or expected checksum) must not carry control characters
+        into them: ESC sequences rewrite the screen and a newline
+        injects a fake issue line. Unlike the display surfaces, which
+        drop an implausible name to "-", an issue is a diagnostic and
+        the value identifies which file failed, so it is kept in a
+        safe form instead of dropped: control characters are shown as
+        \\xNN escapes and the result is truncated at the given bound
+        with an ellipsis marker. A plausible value passes through
+        unchanged, so legitimate issue wording is byte-identical to
+        before. A non-string value (a crafted metadata "name" of the
+        wrong type) is rendered with repr(), which already escapes
+        the strings it contains, and passes through the same
+        truncation.
+        """
+        text = value if isinstance(value, str) else repr(value)
+        escaped = "".join(
+            ch if not (ord(ch) < 0x20 or 0x7F <= ord(ch) <= 0x9F) else f"\\x{ord(ch):02x}"
+            for ch in text
+        )
+        if len(escaped) > limit:
+            escaped = escaped[:limit] + "..."
+        return escaped
+
+    @staticmethod
     def _normalize_display_checksum(value) -> Optional[str]:
         """Return a checksum that is safe to print, or None.
 
@@ -580,7 +608,8 @@ class BackupManager:
                     declared_total += info.file_size
                 if oversize_info is not None:
                     issues.append(
-                        f"File too large to verify: {oversize_info.filename} "
+                        "File too large to verify: "
+                        f"{self._sanitize_issue_name(oversize_info.filename)} "
                         f"declares {oversize_info.file_size} bytes, over the "
                         f"{MAX_VERIFY_MEMBER_SIZE} byte per-file "
                         "verification limit"
@@ -594,7 +623,10 @@ class BackupManager:
                 else:
                     corrupted_file = zf.testzip()
                     if corrupted_file:
-                        issues.append(f"Corrupted file detected in archive: {corrupted_file}")
+                        issues.append(
+                            "Corrupted file detected in archive: "
+                            f"{self._sanitize_issue_name(corrupted_file)}"
+                        )
 
                 if "backup_metadata.json" not in zf.namelist():
                     issues.append("Missing backup_metadata.json")
@@ -645,8 +677,15 @@ class BackupManager:
                             issues.append("Metadata entry missing file name")
                             continue
 
+                        # The name is metadata-derived and the issue
+                        # strings are printed verbatim, so every
+                        # message in this iteration uses the sanitized
+                        # form (see _sanitize_issue_name); the archive
+                        # lookups keep using the raw name.
+                        issue_name = self._sanitize_issue_name(filename)
+
                         if filename not in zf.namelist():
-                            issues.append(f"Missing file in archive: {filename}")
+                            issues.append(f"Missing file in archive: {issue_name}")
                             continue
 
                         # An archive restore would refuse can never
@@ -658,7 +697,7 @@ class BackupManager:
                         info = zf.getinfo(filename)
                         if info.file_size > MAX_VERIFY_MEMBER_SIZE:
                             issues.append(
-                                f"File too large to verify: {filename} declares "
+                                f"File too large to verify: {issue_name} declares "
                                 f"{info.file_size} bytes, over the "
                                 f"{MAX_VERIFY_MEMBER_SIZE} byte per-file "
                                 "verification limit"
@@ -667,7 +706,7 @@ class BackupManager:
                             continue
                         if total_verified + info.file_size > MAX_VERIFY_TOTAL_SIZE:
                             issues.append(
-                                f"File too large to verify: {filename} would "
+                                f"File too large to verify: {issue_name} would "
                                 f"bring the verified total over the "
                                 f"{MAX_VERIFY_TOTAL_SIZE} byte verification limit"
                             )
@@ -686,7 +725,7 @@ class BackupManager:
                             )
                         except ValueError:
                             issues.append(
-                                f"File too large to verify: {filename} expands "
+                                f"File too large to verify: {issue_name} expands "
                                 "past the verification size limit"
                             )
                             size_refused = True
@@ -694,8 +733,16 @@ class BackupManager:
                         total_verified += bytes_read
                         aggregate_hasher.update(actual_checksum.encode("utf-8"))
                         if expected_checksum and actual_checksum != expected_checksum:
+                            # The expected checksum is metadata-derived
+                            # too, so it takes the same sanitized form
+                            # (at the checksum display bound) instead of
+                            # reaching the printed issue raw.
+                            issue_expected = self._sanitize_issue_name(
+                                expected_checksum, MAX_DISPLAY_CHECKSUM_LENGTH
+                            )
                             issues.append(
-                                f"Checksum mismatch for {filename}: expected {expected_checksum}, got {actual_checksum}"
+                                f"Checksum mismatch for {issue_name}: "
+                                f"expected {issue_expected}, got {actual_checksum}"
                             )
 
                     expected_aggregate = metadata.get("aggregate_checksum") or metadata.get("checksum")
