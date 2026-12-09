@@ -2256,6 +2256,32 @@ def get_color_code(color_name: str) -> str:
     return colors.get(color_name, "")
 
 
+def _sanitize_backup_display_name(value: Any) -> str:
+    """Render a backup file name safe to print in the CLI.
+
+    The names and labels printed by ``backup list`` / ``backup
+    restore`` come from the file names in the backups directory, not
+    from values the app generated: a backup file copied in from
+    elsewhere can carry control characters in its name, and printing
+    it raw lets an ESC sequence rewrite the terminal or a newline
+    inject a fake listing line (measured with the real CLI). The
+    name is the identifier the user acts on, so it is kept
+    recognizable but safe: control characters are shown as \\xNN
+    escapes and the result is truncated. This mirrors
+    BackupManager._sanitize_issue_name in backup.py, which guards
+    the same class of surface there; the stored data and the
+    restore-by-name matching keep using the raw name.
+    """
+    text = value if isinstance(value, str) else repr(value)
+    escaped = "".join(
+        ch if not (ord(ch) < 0x20 or 0x7F <= ord(ch) <= 0x9F) else f"\\x{ord(ch):02x}"
+        for ch in text
+    )
+    if len(escaped) > 255:
+        escaped = escaped[:255] + "..."
+    return escaped
+
+
 def _unique_sequence(items: Optional[List[str]]) -> List[str]:
     """Return unique items preserving order."""
     seen = set()
@@ -3858,8 +3884,14 @@ def main():
                 print("Available Backups:")
                 for i, backup in enumerate(backups, 1):
                     size_kb = backup["size"] / 1024
-                    label_str = f" ({backup['label']})" if backup["label"] else ""
-                    print(f"  {i}. {backup['name']}{label_str}")
+                    label_str = (
+                        f" ({_sanitize_backup_display_name(backup['label'])})"
+                        if backup["label"]
+                        else ""
+                    )
+                    print(
+                        f"  {i}. {_sanitize_backup_display_name(backup['name'])}{label_str}"
+                    )
                     print(f"     Created: {backup['timestamp'].strftime('%Y-%m-%d %H:%M')}")
                     print(f"     Size: {size_kb:.1f} KB, Memos: {backup['memo_count']}")
 
@@ -3884,7 +3916,10 @@ def main():
                 return 1
 
             if store.restore_backup(backup_to_restore):
-                print(f"Restored from backup: {backup_to_restore.name}")
+                print(
+                    f"Restored from backup: "
+                    f"{_sanitize_backup_display_name(backup_to_restore.name)}"
+                )
             else:
                 print(f"Failed to restore backup", file=sys.stderr)
                 return 1

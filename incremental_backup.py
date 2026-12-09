@@ -32,6 +32,35 @@ logger = logging.getLogger(__name__)
 MAX_RESTORE_DECOMPRESSED_SIZE = 256 * 1024 * 1024
 _DECOMPRESS_CHUNK_SIZE = 1024 * 1024
 
+# Bound for rendering a metadata-derived value in output (the info
+# command's JSON dump, log lines). Mirrors the display bound backup.py
+# applies to the same class of value (MAX_DISPLAY_NAME_LENGTH there).
+MAX_DISPLAY_VALUE_LENGTH = 255
+
+
+def _sanitize_for_display(value, limit: int = MAX_DISPLAY_VALUE_LENGTH) -> str:
+    """Render a backup-metadata-derived value safe to print or log.
+
+    The incremental backup metadata file lives in the backups
+    directory, so a backups directory copied in from elsewhere can
+    carry crafted values: control characters in a name or timestamp
+    would otherwise reach the terminal raw (an ESC sequence rewrites
+    the screen, a newline injects a fake line), and an over-long
+    value would print in full. The value stays recognizable:
+    control characters are shown as \\xNN escapes and the result is
+    truncated at the bound. A plausible value passes through
+    unchanged. This mirrors BackupManager._sanitize_issue_name in
+    backup.py, which guards the same class of surface there.
+    """
+    text = value if isinstance(value, str) else repr(value)
+    escaped = "".join(
+        ch if not (ord(ch) < 0x20 or 0x7F <= ord(ch) <= 0x9F) else f"\\x{ord(ch):02x}"
+        for ch in text
+    )
+    if len(escaped) > limit:
+        escaped = escaped[:limit] + "..."
+    return escaped
+
 
 class BackupMetadata:
     """Manages backup metadata and incremental tracking."""
@@ -51,13 +80,34 @@ class BackupMetadata:
         self.checksums = self._load_checksums()
 
     def _load_metadata(self) -> Dict[str, Any]:
-        """Load backup metadata."""
+        """Load backup metadata.
+
+        The file is JSON the app wrote, but a backups directory can
+        be copied in from elsewhere, so its shape is not assumed:
+        a document that is not an object, a "backups" member that is
+        not a list, and entries that are not objects are all treated
+        the way an unreadable file is — the consumers below assume
+        dict entries, and a crafted shape crashed the info command
+        with AttributeError (measured).
+        """
         if self.metadata_file.exists():
             try:
                 with self.metadata_file.open("r", encoding="utf-8") as f:
-                    return json.load(f)
+                    data = json.load(f)
             except (json.JSONDecodeError, IOError):
                 logger.warning("Failed to load backup metadata, starting fresh")
+            else:
+                if isinstance(data, dict):
+                    backups = data.get("backups")
+                    if not isinstance(backups, list):
+                        backups = []
+                    data["backups"] = [
+                        entry for entry in backups if isinstance(entry, dict)
+                    ]
+                    return data
+                logger.warning(
+                    "Backup metadata is not an object, starting fresh"
+                )
 
         return {
             "backups": [],
@@ -403,19 +453,45 @@ class IncrementalBackup:
 
         try:
             for backup_info in self.metadata.get_backups():
+                # One crafted entry must not abort the whole cleanup
+                # (a non-string timestamp used to raise TypeError past
+                # the per-entry ValueError guard and stop every later
+                # removal — measured), and a name is only ever a plain
+                # file name inside the backups directory: a crafted
+                # "../" name used to make cleanup delete files outside
+                # it (measured). Unusable entries are skipped, never
+                # fatal.
+                name = backup_info.get("name")
+                if (
+                    not isinstance(name, str)
+                    or not name
+                    or Path(name).name != name
+                ):
+                    logger.warning(
+                        "Skipping backup metadata entry without a usable "
+                        f"file name: {_sanitize_for_display(name)}"
+                    )
+                    continue
+
                 backup_timestamp_str = backup_info.get("timestamp", "")
                 try:
                     backup_date = datetime.fromisoformat(backup_timestamp_str)
+                    is_old = backup_date < cutoff_date
+                except (ValueError, TypeError):
+                    logger.warning(
+                        "Invalid timestamp in backup metadata: "
+                        f"{_sanitize_for_display(backup_timestamp_str)}"
+                    )
+                    continue
 
-                    if backup_date < cutoff_date:
-                        backup_file = self.backup_dir / backup_info["name"]
-                        if backup_file.exists():
-                            backup_file.unlink()
-                            removed_count += 1
-                            logger.info(f"Removed old backup: {backup_info['name']}")
-
-                except ValueError:
-                    logger.warning(f"Invalid timestamp in backup metadata: {backup_timestamp_str}")
+                if is_old:
+                    backup_file = self.backup_dir / name
+                    if backup_file.exists():
+                        backup_file.unlink()
+                        removed_count += 1
+                        logger.info(
+                            f"Removed old backup: {_sanitize_for_display(name)}"
+                        )
 
         except Exception as e:
             logger.error(f"Cleanup failed: {e}")
@@ -423,17 +499,38 @@ class IncrementalBackup:
         return removed_count
 
     def get_backup_info(self) -> Dict[str, Any]:
-        """Get backup information."""
+        """Get backup information.
+
+        The result is the info command's display surface, so string
+        values taken from the metadata file are rendered through
+        _sanitize_for_display: json.dumps escapes control characters
+        but prints an over-long value in full (a 100,000-character
+        name produced a 100,499-byte dump — measured). A "size_bytes"
+        that is not a number counts as 0 instead of crashing the sum
+        with TypeError (measured).
+        """
         backups = self.metadata.get_backups()
-        total_size = sum(b.get("size_bytes", 0) for b in backups)
+        total_size = 0
+        for entry in backups:
+            size = entry.get("size_bytes", 0)
+            if isinstance(size, (int, float)) and not isinstance(size, bool):
+                total_size += size
+
+        def display(value):
+            return _sanitize_for_display(value) if isinstance(value, str) else value
 
         return {
             "backup_count": len(backups),
             "total_size_mb": total_size / (1024 * 1024),
-            "last_full_backup": self.metadata.get_last_full_backup(),
-            "last_incremental_backup": self.metadata.get_last_incremental_backup(),
+            "last_full_backup": display(self.metadata.get_last_full_backup()),
+            "last_incremental_backup": display(
+                self.metadata.get_last_incremental_backup()
+            ),
             "retention_days": self.retention_days,
-            "backups": backups
+            "backups": [
+                {key: display(value) for key, value in entry.items()}
+                for entry in backups
+            ]
         }
 
 
