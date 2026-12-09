@@ -2,6 +2,7 @@
 
 import json
 import logging
+import shutil
 import sqlite3
 import sys
 from pathlib import Path
@@ -10,7 +11,13 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from cloud_sync import CloudSyncManager, LocalSyncTarget, create_local_sync
+from cloud_sync import (
+    MAX_REMOTE_FILE_SIZE,
+    CloudSyncManager,
+    LocalSyncTarget,
+    _RemoteReadError,
+    create_local_sync,
+)
 from memo import MemoStore
 from memo_performance import get_cache
 
@@ -574,3 +581,109 @@ def test_simultaneous_edits_with_same_timestamp_converge_deterministically(
     )
     assert pushed_memo["content"] == "edit-B"
     assert pushed_memo["updated_at"] == same_edit_time
+
+
+def write_padded_remote_memo(sync_dir: Path, memo_id: str, total_size: int) -> None:
+    """Write a valid remote memo JSON whose file size is exactly total_size."""
+    remote_dir = sync_dir / "memos"
+    remote_dir.mkdir(parents=True, exist_ok=True)
+    payload = remote_memo_payload(memo_id, "small content", "2026-01-01T00:00:00+00:00")
+    payload["padding"] = ""
+    base_size = len(json.dumps(payload).encode("utf-8"))
+    payload["padding"] = "x" * (total_size - base_size)
+    text = json.dumps(payload)
+    assert len(text.encode("utf-8")) == total_size
+    (remote_dir / f"{memo_id}.json").write_text(text, encoding="utf-8")
+
+
+def test_pull_skips_oversized_remote_memo_file(store, temp_dir):
+    sync_dir = temp_dir / "sync"
+    write_padded_remote_memo(sync_dir, "oversized-memo", MAX_REMOTE_FILE_SIZE + 1)
+    manager = create_local_sync(store, sync_dir)
+
+    assert manager.pull() == (0, 0)
+    assert store.get_by_id("oversized-memo") is None
+    assert not (sync_dir / "oversized-memo.json").exists()
+
+
+def test_pull_accepts_remote_memo_at_size_limit(store, temp_dir):
+    sync_dir = temp_dir / "sync"
+    write_padded_remote_memo(sync_dir, "at-limit-memo", MAX_REMOTE_FILE_SIZE)
+    manager = create_local_sync(store, sync_dir)
+
+    assert manager.pull() == (1, 1)
+    assert store.get_by_id("at-limit-memo")["content"] == "small content"
+
+
+def test_pull_does_not_apply_oversized_tombstone(store, temp_dir):
+    remote_dir = temp_dir / "remote"
+    manager = CloudSyncManager(
+        store, LocalSyncTarget(remote_dir), temp_dir / "sync-state"
+    )
+    memo = store.add("memo deleted remotely")
+    memo_id = memo["id"]
+
+    tombstone = {"id": memo_id, "deleted_at": "2027-01-01T00:00:00+00:00", "padding": ""}
+    base_size = len(json.dumps(tombstone).encode("utf-8"))
+    tombstone["padding"] = "y" * (MAX_REMOTE_FILE_SIZE + 1 - base_size)
+    tombstone_file = remote_dir / "memos" / f"{memo_id}.tombstone"
+    tombstone_file.parent.mkdir(parents=True, exist_ok=True)
+    tombstone_file.write_text(json.dumps(tombstone), encoding="utf-8")
+
+    assert manager.pull() == (0, 0)
+    assert store.get_by_id(memo_id) is not None
+
+
+class UnboundedDownloadTarget(LocalSyncTarget):
+    """A target that copies fetched files without any size bound."""
+
+    def download_file(self, remote_path: str, local_path: Path) -> bool:
+        remote_full_path = self.sync_dir / remote_path.lstrip("/")
+        if not remote_full_path.exists():
+            return False
+        local_path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(remote_full_path, local_path)
+        return True
+
+
+def test_pull_enforces_limit_when_target_download_is_unbounded(store, temp_dir, caplog):
+    remote_dir = temp_dir / "remote"
+    write_padded_remote_memo(remote_dir, "oversized-memo", MAX_REMOTE_FILE_SIZE + 1)
+    manager = CloudSyncManager(
+        store, UnboundedDownloadTarget(remote_dir), temp_dir / "sync-state"
+    )
+
+    with caplog.at_level(logging.ERROR, logger="cloud_sync"):
+        assert manager.pull() == (0, 0)
+
+    assert store.get_by_id("oversized-memo") is None
+    assert "Skipping oversized remote memo file" in caplog.text
+    assert not (temp_dir / "sync-state" / "oversized-memo.json").exists()
+
+
+class UnderreportingMetadataTarget(UnboundedDownloadTarget):
+    """A target whose metadata reports a size of 0 for every file."""
+
+    def get_file_metadata(self, remote_path: str):
+        metadata = super().get_file_metadata(remote_path)
+        if metadata is not None:
+            metadata = dict(metadata, size=0)
+        return metadata
+
+
+def test_remote_json_read_rejects_download_larger_than_reported_size(store, temp_dir):
+    remote_dir = temp_dir / "remote"
+    memo_id = "oversized-tombstone"
+    tombstone = {"id": memo_id, "deleted_at": "2027-01-01T00:00:00+00:00", "padding": ""}
+    base_size = len(json.dumps(tombstone).encode("utf-8"))
+    tombstone["padding"] = "y" * (MAX_REMOTE_FILE_SIZE + 1 - base_size)
+    tombstone_file = remote_dir / "memos" / f"{memo_id}.tombstone"
+    tombstone_file.parent.mkdir(parents=True, exist_ok=True)
+    tombstone_file.write_text(json.dumps(tombstone), encoding="utf-8")
+
+    manager = CloudSyncManager(
+        store, UnderreportingMetadataTarget(remote_dir), temp_dir / "sync-state"
+    )
+
+    with pytest.raises(_RemoteReadError, match="too large"):
+        manager._read_remote_tombstone(memo_id)

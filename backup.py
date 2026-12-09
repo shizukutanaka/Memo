@@ -15,6 +15,17 @@ import zipfile
 import hashlib
 
 
+# Restore writes archive members to disk; a crafted archive can expand to
+# far more than its on-disk size (a "zip bomb"), so extraction is bounded
+# per member and in total, and oversize archives are refused outright
+# instead of being silently truncated or partially trusted. The bounds use
+# the same 32 MiB whole-dataset materialization scale as imports
+# (memo.MAX_IMPORT_FILE_SIZE): a backup holds the user's JSON data files,
+# whose realistic total is far below this.
+MAX_RESTORE_MEMBER_SIZE = 32 * 1024 * 1024
+MAX_RESTORE_TOTAL_SIZE = 32 * 1024 * 1024
+
+
 class BackupManager:
     """Handle backup and restore operations for memo data."""
 
@@ -438,18 +449,43 @@ class BackupManager:
             self.logger.info("Created safety backup %s before restoring %s", safety_backup.name, backup_name)
 
             with zipfile.ZipFile(backup_file, 'r') as zf:
+                total_extracted = 0
                 for member in zf.infolist():
                     if member.filename == "backup_metadata.json":
                         continue
                     if not self._is_within_directory(member.filename, self.data_dir):
                         self.logger.warning("Skipping unsafe path %s during restore", member.filename)
                         continue
+                    if member.file_size > MAX_RESTORE_MEMBER_SIZE:
+                        self.logger.error(
+                            "Refusing to restore %s: member %s declares %d bytes, "
+                            "over the %d byte per-member restore limit",
+                            backup_name,
+                            member.filename,
+                            member.file_size,
+                            MAX_RESTORE_MEMBER_SIZE,
+                        )
+                        return False
+                    if total_extracted + member.file_size > MAX_RESTORE_TOTAL_SIZE:
+                        self.logger.error(
+                            "Refusing to restore %s: extracted data would exceed "
+                            "the %d byte restore limit",
+                            backup_name,
+                            MAX_RESTORE_TOTAL_SIZE,
+                        )
+                        return False
 
                     target_path = self.data_dir / member.filename
                     target_path.parent.mkdir(parents=True, exist_ok=True)
 
+                    # Declared sizes can under-report, so the copy itself
+                    # also counts actual bytes against the remaining total.
                     with zf.open(member) as source:
-                        self._write_atomic_file(target_path, source)
+                        total_extracted += self._write_atomic_file(
+                            target_path,
+                            source,
+                            max_bytes=MAX_RESTORE_TOTAL_SIZE - total_extracted,
+                        )
 
             return True
         except Exception as exc:
@@ -487,6 +523,61 @@ class BackupManager:
                         hasher.update(chunk)
 
         return hasher.hexdigest()
+
+    def _setup_logger(self) -> logging.Logger:
+        logger_name = f"memo.backup.{self.data_dir.name}"
+        logger = logging.getLogger(logger_name)
+        if logger.handlers:
+            return logger
+
+        log_file = self.log_dir / "backup.log"
+        handler = RotatingFileHandler(log_file, maxBytes=512 * 1024, backupCount=3, encoding="utf-8")
+        formatter = logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s")
+        handler.setFormatter(formatter)
+        logger.addHandler(handler)
+        logger.setLevel(logging.INFO)
+        logger.propagate = False
+        return logger
+
+    def _write_atomic_file(
+        self, target_path: Path, source_stream, max_bytes: Optional[int] = None
+    ) -> int:
+        """Write source_stream to target_path atomically; return bytes written.
+
+        When max_bytes is given, the copy aborts with IOError as soon as the
+        stream grows past it, so restored data cannot expand without bound
+        even if an archive member under-reports its size.
+        """
+        tmp_path: Optional[Path] = None
+        written = 0
+        try:
+            with tempfile.NamedTemporaryFile("wb", delete=False, dir=target_path.parent, suffix=target_path.suffix or ".tmp") as tmp:
+                tmp_path = Path(tmp.name)
+                while True:
+                    chunk = source_stream.read(65536)
+                    if not chunk:
+                        break
+                    written += len(chunk)
+                    if max_bytes is not None and written > max_bytes:
+                        raise IOError(
+                            f"Data for {target_path} exceeds the {max_bytes} byte restore limit"
+                        )
+                    tmp.write(chunk)
+            if tmp_path:
+                tmp_path.replace(target_path)
+            return written
+        except Exception as exc:
+            if tmp_path:
+                with suppress(OSError):
+                    tmp_path.unlink()
+            raise IOError(f"Failed to write {target_path}: {exc}")
+
+    def _is_within_directory(self, member_name: str, base_dir: Path) -> bool:
+        target = Path(member_name)
+        if target.is_absolute():
+            return False
+        normalized = (base_dir / target).resolve()
+        return str(normalized).startswith(str(base_dir.resolve()))
 
 
 def generate_schedule_instructions(
@@ -725,42 +816,6 @@ class SyncManager:
                 with suppress(OSError):
                     tmp_path.unlink()
             raise IOError(f"Failed to copy {source} to {destination}: {exc}")
-
-    def _setup_logger(self) -> logging.Logger:
-        logger_name = f"memo.backup.{self.data_dir.name}"
-        logger = logging.getLogger(logger_name)
-        if logger.handlers:
-            return logger
-
-        log_file = self.log_dir / "backup.log"
-        handler = RotatingFileHandler(log_file, maxBytes=512 * 1024, backupCount=3, encoding="utf-8")
-        formatter = logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s")
-        handler.setFormatter(formatter)
-        logger.addHandler(handler)
-        logger.setLevel(logging.INFO)
-        logger.propagate = False
-        return logger
-
-    def _write_atomic_file(self, target_path: Path, source_stream) -> None:
-        tmp_path: Optional[Path] = None
-        try:
-            with tempfile.NamedTemporaryFile("wb", delete=False, dir=target_path.parent, suffix=target_path.suffix or ".tmp") as tmp:
-                tmp_path = Path(tmp.name)
-                shutil.copyfileobj(source_stream, tmp)
-            if tmp_path:
-                tmp_path.replace(target_path)
-        except Exception as exc:
-            if tmp_path:
-                with suppress(OSError):
-                    tmp_path.unlink()
-            raise IOError(f"Failed to write {target_path}: {exc}")
-
-    def _is_within_directory(self, member_name: str, base_dir: Path) -> bool:
-        target = Path(member_name)
-        if target.is_absolute():
-            return False
-        normalized = (base_dir / target).resolve()
-        return str(normalized).startswith(str(base_dir.resolve()))
 
 
 def _extract_data_dir(argv: List[str]) -> Tuple[Optional[Path], List[str]]:
