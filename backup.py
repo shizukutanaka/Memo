@@ -139,6 +139,29 @@ class BackupManager:
                 chunks.append(chunk)
         return json.loads(b"".join(chunks))
 
+    @staticmethod
+    def _normalize_created(metadata) -> Optional[str]:
+        """Return metadata's "created" as a canonical ISO string, or None.
+
+        A "created" that is missing, not a string, or not ISO format
+        (crafted or partial metadata) normalizes to None = unknown.
+        The raw value must never reach callers: list_backups sorts on
+        it (raw None/list values crashed the sort, and a non-ISO
+        string posed as a real date), and describe_backup's result is
+        printed verbatim, so a raw string could carry terminal escape
+        sequences or a fake date into the terminal. Both surfaces use
+        this one helper so they can never drift apart again.
+        """
+        if not isinstance(metadata, dict):
+            return None
+        created_raw = metadata.get("created")
+        if isinstance(created_raw, str) and created_raw:
+            try:
+                return datetime.fromisoformat(created_raw).isoformat()
+            except ValueError:
+                return None
+        return None
+
     def list_backups(self) -> List[Dict]:
         """List all available backups."""
         backups = []
@@ -151,25 +174,14 @@ class BackupManager:
                         files_meta = metadata.get("files", [])
                         total_files = len(files_meta) if isinstance(files_meta, list) else 0
                         checksum = metadata.get("aggregate_checksum") or metadata.get("checksum")
-                        created_raw = metadata.get("created")
-                        created_dt = None
-                        if isinstance(created_raw, str) and created_raw:
-                            try:
-                                created_dt = datetime.fromisoformat(created_raw)
-                            except ValueError:
-                                created_dt = None
                         backups.append({
                             "name": backup_file.stem,
                             "path": backup_file,
-                            # A "created" that is missing, not a string,
-                            # or not ISO format (crafted or partial
-                            # metadata) normalizes to None = unknown.
-                            # Keeping the raw value here used to crash
-                            # the sort below (None/list vs str, and
-                            # fromisoformat's TypeError on non-strings
-                            # escaped the per-file guard) or let an
-                            # unparseable string pose as a real date.
-                            "created": created_dt.isoformat() if created_dt else None,
+                            # Normalized via _normalize_created: an
+                            # unparseable "created" becomes None
+                            # (unknown) instead of crashing the sort
+                            # below or posing as a real date.
+                            "created": self._normalize_created(metadata),
                             "size": backup_file.stat().st_size,
                             "files": files_meta,
                             "file_count": total_files,
@@ -287,7 +299,14 @@ class BackupManager:
             "name": backup_name,
             "path": str(backup_file),
             "size": backup_file.stat().st_size,
-            "created": metadata.get("created") if metadata else None,
+            # Same normalization as list_backups (see _normalize_created):
+            # the raw metadata value used to be returned as-is here and
+            # the CLI prints it verbatim, so a crafted "created" could
+            # pose as a date or smuggle terminal escapes into the output.
+            # The nested "metadata" entry below stays the faithful parsed
+            # copy of the archive's metadata; "created" is the display
+            # surface and is the normalized one.
+            "created": self._normalize_created(metadata),
             "metadata": metadata,
             "entries": file_entries,
         }
