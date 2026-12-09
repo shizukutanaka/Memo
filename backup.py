@@ -25,6 +25,16 @@ import hashlib
 MAX_RESTORE_MEMBER_SIZE = 32 * 1024 * 1024
 MAX_RESTORE_TOTAL_SIZE = 32 * 1024 * 1024
 
+# Verification hashes decompressed member data without writing it to
+# disk, so it cannot be disk-filled, but an unbounded member would still
+# be materialized in memory and hashed without limit. Verification is
+# therefore bounded by the same per-member and total limits as restore:
+# an archive restore would refuse can never verify as usable, and the
+# hashing itself stops as soon as a limit is crossed instead of reading
+# the rest.
+MAX_VERIFY_MEMBER_SIZE = MAX_RESTORE_MEMBER_SIZE
+MAX_VERIFY_TOTAL_SIZE = MAX_RESTORE_TOTAL_SIZE
+
 
 class BackupManager:
     """Handle backup and restore operations for memo data."""
@@ -179,7 +189,9 @@ class BackupManager:
                 for info in zf.infolist():
                     if info.filename == "backup_metadata.json":
                         continue
-                    checksum = self._compute_stream_checksum(zf.open(info.filename))
+                    checksum = self._compute_stream_checksum(
+                        zf.open(info.filename), max_bytes=MAX_VERIFY_MEMBER_SIZE
+                    )
                     aggregate_hasher.update(checksum.encode("utf-8"))
                     index[info.filename] = {
                         "checksum": checksum,
@@ -335,6 +347,8 @@ class BackupManager:
                 aggregate_hasher = hashlib.sha256()
 
                 if isinstance(files_meta, list):
+                    total_verified = 0
+                    size_refused = False
                     for entry in files_meta:
                         if isinstance(entry, str):
                             filename = entry
@@ -351,7 +365,49 @@ class BackupManager:
                             issues.append(f"Missing file in archive: {filename}")
                             continue
 
-                        actual_checksum = self._compute_stream_checksum(zf.open(filename))
+                        # An archive restore would refuse can never
+                        # verify as usable, so oversize members fail
+                        # verification here instead of being hashed.
+                        # Declared sizes are only a pre-check; the
+                        # checksum read below counts actual bytes
+                        # against the remaining total as well.
+                        info = zf.getinfo(filename)
+                        if info.file_size > MAX_VERIFY_MEMBER_SIZE:
+                            issues.append(
+                                f"File too large to verify: {filename} declares "
+                                f"{info.file_size} bytes, over the "
+                                f"{MAX_VERIFY_MEMBER_SIZE} byte per-file "
+                                "verification limit"
+                            )
+                            size_refused = True
+                            continue
+                        if total_verified + info.file_size > MAX_VERIFY_TOTAL_SIZE:
+                            issues.append(
+                                f"File too large to verify: {filename} would "
+                                f"bring the verified total over the "
+                                f"{MAX_VERIFY_TOTAL_SIZE} byte verification limit"
+                            )
+                            size_refused = True
+                            continue
+
+                        try:
+                            actual_checksum, bytes_read = (
+                                self._compute_stream_checksum_counted(
+                                    zf.open(filename),
+                                    max_bytes=min(
+                                        MAX_VERIFY_MEMBER_SIZE,
+                                        MAX_VERIFY_TOTAL_SIZE - total_verified,
+                                    ),
+                                )
+                            )
+                        except ValueError:
+                            issues.append(
+                                f"File too large to verify: {filename} expands "
+                                "past the verification size limit"
+                            )
+                            size_refused = True
+                            continue
+                        total_verified += bytes_read
                         aggregate_hasher.update(actual_checksum.encode("utf-8"))
                         if expected_checksum and actual_checksum != expected_checksum:
                             issues.append(
@@ -359,7 +415,7 @@ class BackupManager:
                             )
 
                     expected_aggregate = metadata.get("aggregate_checksum") or metadata.get("checksum")
-                    if expected_aggregate:
+                    if expected_aggregate and not size_refused:
                         if aggregate_hasher.hexdigest() != expected_aggregate:
                             issues.append("Aggregate checksum mismatch")
                 else:
@@ -427,14 +483,35 @@ class BackupManager:
                 hasher.update(chunk)
         return hasher.hexdigest()
 
-    def _compute_stream_checksum(self, stream) -> str:
+    def _compute_stream_checksum(self, stream, max_bytes: Optional[int] = None) -> str:
+        checksum, _ = self._compute_stream_checksum_counted(stream, max_bytes)
+        return checksum
+
+    def _compute_stream_checksum_counted(
+        self, stream, max_bytes: Optional[int] = None
+    ) -> Tuple[str, int]:
+        """Hash a stream in bounded chunks; return (hexdigest, bytes read).
+
+        The stream is never read into memory whole. When max_bytes is
+        given and the stream yields more than that, ValueError is raised
+        as soon as the limit is crossed instead of reading the rest:
+        declared archive sizes can under-report, so the read itself has
+        to count actual bytes (the same reasoning as restore's copy).
+        The stream is closed before returning or raising.
+        """
+        hasher = hashlib.sha256()
+        total = 0
         try:
-            data = stream.read()
+            for chunk in iter(lambda: stream.read(65536), b""):
+                total += len(chunk)
+                if max_bytes is not None and total > max_bytes:
+                    raise ValueError(
+                        f"Stream data exceeds the {max_bytes} byte limit"
+                    )
+                hasher.update(chunk)
         finally:
             stream.close()
-        hasher = hashlib.sha256()
-        hasher.update(data)
-        return hasher.hexdigest()
+        return hasher.hexdigest(), total
 
     def restore_backup(self, backup_name: str) -> bool:
         """Restore from a backup."""
