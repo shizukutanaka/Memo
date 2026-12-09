@@ -216,6 +216,22 @@ class BackupManager:
             return None
         return value
 
+    @staticmethod
+    def _normalize_display_size(value) -> Optional[int]:
+        """Return a file size that is safe to print, or None.
+
+        The app writes byte counts as non-negative ints; anything
+        else found in metadata (a string, a bool, a negative, a
+        float such as NaN) is not a size the app produced and must
+        not reach printed output or a JSON dump as if it were one.
+        Shared by every display surface built from metadata file
+        entries (describe's "files", compare_backups' result) so the
+        surfaces can never drift apart.
+        """
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            return None
+        return value
+
     def _normalize_file_entry(self, entry) -> Optional[Dict]:
         """Return one metadata "files" entry made safe to display.
 
@@ -235,12 +251,9 @@ class BackupManager:
             return {"name": name, "bytes": None, "checksum": None, "modified": None}
         if not isinstance(entry, dict):
             return None
-        size = entry.get("bytes")
-        if isinstance(size, bool) or not isinstance(size, int) or size < 0:
-            size = None
         return {
             "name": self._normalize_display_name(entry.get("name")),
-            "bytes": size,
+            "bytes": self._normalize_display_size(entry.get("bytes")),
             "checksum": self._normalize_display_checksum(entry.get("checksum")),
             "modified": self._normalize_iso_datetime(entry.get("modified")),
         }
@@ -327,7 +340,15 @@ class BackupManager:
                 for entry in files_meta:
                     if isinstance(entry, dict):
                         name = entry.get("name")
-                        if not name:
+                        if not isinstance(name, str) or not name:
+                            # The app only writes string file names.
+                            # A non-string "name" cannot identify a
+                            # file, and using it as an index key is
+                            # worse than skipping it: an unhashable
+                            # value (list/dict) raised TypeError here,
+                            # and a hashable non-string (int) crashed
+                            # compare_backups' sorted() when mixed
+                            # with string names.
                             continue
                         index[name] = {
                             "checksum": entry.get("checksum"),
@@ -431,7 +452,21 @@ class BackupManager:
         }
 
     def compare_backups(self, older_name: str, newer_name: str) -> Optional[Dict[str, Any]]:
-        """Compare two backups and report file-level differences."""
+        """Compare two backups and report file-level differences.
+
+        The result is a display surface: the CLI diff command prints
+        it verbatim (text mode) or dumps it as JSON (--json mode), so
+        every value taken from archive metadata is normalized with
+        the same field validators describe_backup uses (see
+        _normalize_file_entry). Raw metadata values used to reach
+        both outputs: a crafted "name" carried terminal escapes and
+        an injected newline into the text listing, a string "bytes"
+        printed as if it were a size, and a NaN "bytes" made the
+        --json output carry a bare NaN token, which is not valid
+        JSON. Equality is still judged on the index's raw values
+        (see _entries_equal); only the reported entries are
+        normalized, so what counts as changed does not move.
+        """
         older = self.get_backup_index(older_name)
         newer = self.get_backup_index(newer_name)
 
@@ -451,9 +486,9 @@ class BackupManager:
             if old_entry is None:
                 added.append(
                     {
-                        "name": name,
-                        "bytes": new_entry.get("bytes"),
-                        "checksum": new_entry.get("checksum"),
+                        "name": self._normalize_display_name(name),
+                        "bytes": self._normalize_display_size(new_entry.get("bytes")),
+                        "checksum": self._normalize_display_checksum(new_entry.get("checksum")),
                     }
                 )
                 continue
@@ -464,11 +499,11 @@ class BackupManager:
 
             changed.append(
                 {
-                    "name": name,
-                    "old_bytes": old_entry.get("bytes"),
-                    "new_bytes": new_entry.get("bytes"),
-                    "old_checksum": old_entry.get("checksum"),
-                    "new_checksum": new_entry.get("checksum"),
+                    "name": self._normalize_display_name(name),
+                    "old_bytes": self._normalize_display_size(old_entry.get("bytes")),
+                    "new_bytes": self._normalize_display_size(new_entry.get("bytes")),
+                    "old_checksum": self._normalize_display_checksum(old_entry.get("checksum")),
+                    "new_checksum": self._normalize_display_checksum(new_entry.get("checksum")),
                 }
             )
 
@@ -476,9 +511,9 @@ class BackupManager:
             if name not in newer_files:
                 removed.append(
                     {
-                        "name": name,
-                        "bytes": old_entry.get("bytes"),
-                        "checksum": old_entry.get("checksum"),
+                        "name": self._normalize_display_name(name),
+                        "bytes": self._normalize_display_size(old_entry.get("bytes")),
+                        "checksum": self._normalize_display_checksum(old_entry.get("checksum")),
                     }
                 )
 
@@ -489,8 +524,8 @@ class BackupManager:
             "removed": removed,
             "changed": changed,
             "unchanged": unchanged_count,
-            "older_checksum": older.get("aggregate_checksum"),
-            "newer_checksum": newer.get("aggregate_checksum"),
+            "older_checksum": self._normalize_display_checksum(older.get("aggregate_checksum")),
+            "newer_checksum": self._normalize_display_checksum(newer.get("aggregate_checksum")),
         }
 
     @staticmethod
@@ -574,6 +609,16 @@ class BackupManager:
                         "metadata limit"
                     )
                     return False, issues
+                if not isinstance(metadata, dict):
+                    # A metadata JSON that parses to a non-object has
+                    # no "files"/"aggregate_checksum" to verify
+                    # against. Name it as what it is (the wording
+                    # list_backups uses) instead of letting the .get()
+                    # below fail into the generic handler, which
+                    # reported an internal "'list' object has no
+                    # attribute 'get'" as the verification issue.
+                    issues.append("backup_metadata.json is not a JSON object")
+                    return False, issues
                 files_meta = metadata.get("files", [])
                 aggregate_hasher = hashlib.sha256()
 
@@ -584,9 +629,17 @@ class BackupManager:
                         if isinstance(entry, str):
                             filename = entry
                             expected_checksum = None
-                        else:
+                        elif isinstance(entry, dict):
                             filename = entry.get("name")
                             expected_checksum = entry.get("checksum")
+                        else:
+                            # Neither a name nor an object: it names
+                            # no file, so it takes the missing-name
+                            # issue below instead of crashing .get()
+                            # into the generic handler's internal
+                            # wording.
+                            filename = None
+                            expected_checksum = None
 
                         if not filename:
                             issues.append("Metadata entry missing file name")
@@ -1288,18 +1341,23 @@ if __name__ == "__main__":
         if json_flag:
             print(json.dumps(diff_result, indent=2, ensure_ascii=False))
         else:
+            # compare_backups returns normalized display values:
+            # names are validated printable strings or None (print
+            # "-" like the describe listing), sizes are ints or
+            # None, so nothing below can carry terminal escapes or
+            # a non-numeric "size" into the terminal.
             print(f"Comparing backups '{older_name}' -> '{newer_name}'")
             print(f"Added files: {len(diff_result['added'])}")
             for entry in diff_result["added"]:
                 size = entry.get("bytes")
                 size_str = f" ({size} bytes)" if size is not None else ""
-                print(f"  + {entry['name']}{size_str}")
+                print(f"  + {entry.get('name') or '-'}{size_str}")
 
             print(f"Removed files: {len(diff_result['removed'])}")
             for entry in diff_result["removed"]:
                 size = entry.get("bytes")
                 size_str = f" ({size} bytes)" if size is not None else ""
-                print(f"  - {entry['name']}{size_str}")
+                print(f"  - {entry.get('name') or '-'}{size_str}")
 
             print(f"Changed files: {len(diff_result['changed'])}")
             for entry in diff_result["changed"]:
@@ -1312,7 +1370,7 @@ if __name__ == "__main__":
                         size_delta = f" (Δ {delta:+d} bytes)"
                     except (TypeError, ValueError):
                         size_delta = ""
-                print(f"  * {entry['name']}{size_delta}")
+                print(f"  * {entry.get('name') or '-'}{size_delta}")
 
             print(f"Unchanged files: {diff_result['unchanged']}")
             if diff_result.get("older_checksum") and diff_result.get("newer_checksum"):
