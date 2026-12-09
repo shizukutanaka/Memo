@@ -17,6 +17,22 @@ import gzip
 logger = logging.getLogger(__name__)
 
 
+# Decompressed-size bound for restore. Restore expands the .gz backup into
+# a temporary file, and a crafted archive can expand to far more than its
+# on-disk size (a "gzip bomb"), so expansion is counted while streaming and
+# aborted past this bound instead of filling the disk. The bound is 8x the
+# product's 32 MiB whole-dataset scale (memo.MAX_IMPORT_FILE_SIZE, also
+# used by backup.MAX_RESTORE_TOTAL_SIZE): the decompressed payload here is
+# a raw SQLite image of that same dataset, which is larger than the JSON
+# form (page slack plus B-tree and FTS indexes), and 256 MiB leaves that
+# generous headroom while a personal memo database stays far below it.
+# No compression-ratio bound is applied: a sparse database image with many
+# zero pages compresses at extreme ratios legitimately, so only the
+# absolute expanded size is a safe invariant.
+MAX_RESTORE_DECOMPRESSED_SIZE = 256 * 1024 * 1024
+_DECOMPRESS_CHUNK_SIZE = 1024 * 1024
+
+
 class BackupMetadata:
     """Manages backup metadata and incremental tracking."""
 
@@ -317,15 +333,37 @@ class IncrementalBackup:
         try:
             # Handle compressed backups
             if backup_path.suffix == ".gz":
-                with tempfile.NamedTemporaryFile(suffix=".db", delete=False) as tmp:
-                    with gzip.open(backup_path, "rb") as f_in:
-                        shutil.copyfileobj(f_in, tmp)
-                    tmp_path = Path(tmp.name)
+                tmp_path = None
+                try:
+                    with tempfile.NamedTemporaryFile(suffix=".db", delete=False) as tmp:
+                        tmp_path = Path(tmp.name)
+                        # Stream the expansion out in chunks, counting
+                        # bytes: the gzip trailer's declared size is
+                        # modulo 2**32 and forgeable, so it cannot be
+                        # trusted as a pre-check.
+                        expanded = 0
+                        with gzip.open(backup_path, "rb") as f_in:
+                            while True:
+                                chunk = f_in.read(_DECOMPRESS_CHUNK_SIZE)
+                                if not chunk:
+                                    break
+                                expanded += len(chunk)
+                                if expanded > MAX_RESTORE_DECOMPRESSED_SIZE:
+                                    logger.error(
+                                        "Restore refused: decompressed size "
+                                        "exceeds the %d byte limit",
+                                        MAX_RESTORE_DECOMPRESSED_SIZE,
+                                    )
+                                    return False
+                                tmp.write(chunk)
 
-                # Restore from temporary file
-                result = self._restore_from_file(tmp_path)
-                tmp_path.unlink()
-                return result
+                    # Restore from temporary file
+                    return self._restore_from_file(tmp_path)
+                finally:
+                    # Never leave a (possibly partial) expanded image
+                    # behind, including when expansion itself fails.
+                    if tmp_path is not None:
+                        tmp_path.unlink(missing_ok=True)
             else:
                 return self._restore_from_file(backup_path)
 
