@@ -291,6 +291,26 @@ class TestBehaviour:
         assert imported["updated_at"] == record["updated_at"]
 
     @pytest.mark.parametrize("fmt", ["json", "csv"])
+    def test_import_rejects_oversized_file_before_reading(
+        self, api_store, test_db_path, fmt
+    ):
+        oversized = test_db_path.parent / f"oversized-import.{fmt}"
+        with oversized.open("wb") as fh:
+            fh.truncate(memo.MAX_IMPORT_FILE_SIZE + 1)
+
+        with pytest.raises(memo_errors.ValidationError):
+            memo_api.import_memos(api_store, str(oversized), fmt)
+        assert api_store.list_all(limit=0) == []
+
+    def test_import_accepts_file_at_size_limit(self, api_store, test_db_path):
+        at_limit = test_db_path.parent / "at-limit-import.json"
+        with at_limit.open("wb") as fh:
+            fh.write(b"[]" + b" " * (memo.MAX_IMPORT_FILE_SIZE - 2))
+        assert at_limit.stat().st_size == memo.MAX_IMPORT_FILE_SIZE
+
+        assert memo_api.import_memos(api_store, str(at_limit), "json") == 0
+
+    @pytest.mark.parametrize("fmt", ["json", "csv"])
     def test_reimporting_same_export_does_not_duplicate_memos(
         self, api_store, test_db_path, fmt
     ):
