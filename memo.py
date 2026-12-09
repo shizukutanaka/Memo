@@ -2665,6 +2665,14 @@ def export_memos(memos: List[Dict], format_type: str) -> str:
     return ""
 
 
+# Import files are rejected by size before they are opened: the JSON branch
+# loads the whole file into memory, so an unbounded file can exhaust memory
+# before any per-entry validation runs. Per-entry limits (SecurityValidator)
+# remain the content policy; this is a materialization bound, sized far above
+# any realistic single-user export.
+MAX_IMPORT_FILE_SIZE = 32 * 1024 * 1024
+
+
 def import_memos(
     store: MemoStore,
     file_path: str,
@@ -2735,6 +2743,17 @@ def import_memos(
             log_skipped_import(source, message)
             return False
         return True
+
+    file_size = os.path.getsize(file_path)
+    if file_size > MAX_IMPORT_FILE_SIZE:
+        raise ValidationError(
+            "Import file is too large",
+            details=(
+                f"{file_path}: {file_size} bytes exceeds the "
+                f"{MAX_IMPORT_FILE_SIZE} byte import limit"
+            ),
+            suggestion="Split the import file into smaller files and import them separately",
+        )
 
     with open(file_path, "r", encoding="utf-8", newline="") as f:
         if format_type == "json":
