@@ -47,6 +47,51 @@ class _RemoteReadError(Exception):
     pass
 
 
+# Fetched files are materialized whole: download targets copy the full body
+# and the manager json.load()s it, so an oversized remote file can exhaust
+# memory or disk before any per-memo validation runs. Bound every fetched
+# file at 32 MiB — the same materialization bound used for imports
+# (memo.MAX_IMPORT_FILE_SIZE). A single remote memo or tombstone file is
+# far smaller than a whole export, so this never rejects legitimate sync
+# data; it only stops unbounded fetches. Oversize data is refused, never
+# silently truncated.
+MAX_REMOTE_FILE_SIZE = 32 * 1024 * 1024
+
+_DOWNLOAD_CHUNK_SIZE = 64 * 1024
+
+
+def _write_bounded_download(chunks, local_path: Path, logger: logging.Logger) -> bool:
+    """Write downloaded chunks to local_path, refusing oversize bodies.
+
+    Returns False (and removes the partial file) when the body grows past
+    MAX_REMOTE_FILE_SIZE, so transfer memory and disk stay bounded even
+    when the remote side misreports or omits its size.
+    """
+    total = 0
+    exceeded = False
+    try:
+        with open(local_path, "wb") as dst:
+            for chunk in chunks:
+                if not chunk:
+                    continue
+                total += len(chunk)
+                if total > MAX_REMOTE_FILE_SIZE:
+                    exceeded = True
+                    break
+                dst.write(chunk)
+    except Exception:
+        local_path.unlink(missing_ok=True)
+        raise
+    if exceeded:
+        logger.error(
+            f"Remote file exceeds the {MAX_REMOTE_FILE_SIZE} byte download "
+            f"limit: {local_path}"
+        )
+        local_path.unlink(missing_ok=True)
+        return False
+    return True
+
+
 @dataclass
 class SyncMetadata:
     """Metadata for tracking sync state."""
@@ -135,8 +180,12 @@ class LocalSyncTarget(SyncTarget):
             local_path.parent.mkdir(parents=True, exist_ok=True)
 
             with open(remote_full_path, "rb") as src:
-                with open(local_path, "wb") as dst:
-                    dst.write(src.read())
+                if not _write_bounded_download(
+                    iter(lambda: src.read(_DOWNLOAD_CHUNK_SIZE), b""),
+                    local_path,
+                    self.logger,
+                ):
+                    return False
 
             self.logger.debug(f"Downloaded {remote_path}")
             return True
@@ -274,17 +323,25 @@ class WebDAVSyncTarget(SyncTarget):
                 f"{self.url}{remote_path}",
                 auth=(self.username, self.password),
                 timeout=30,
+                stream=True,
             )
 
-            if response.status_code == 200:
-                local_path.parent.mkdir(parents=True, exist_ok=True)
-                with open(local_path, "wb") as f:
-                    f.write(response.content)
-                self.logger.debug(f"Downloaded {remote_path}")
-                return True
-            else:
-                self.logger.warning(f"Download failed for {remote_path}: {response.status_code}")
-                return False
+            try:
+                if response.status_code == 200:
+                    local_path.parent.mkdir(parents=True, exist_ok=True)
+                    if not _write_bounded_download(
+                        response.iter_content(_DOWNLOAD_CHUNK_SIZE),
+                        local_path,
+                        self.logger,
+                    ):
+                        return False
+                    self.logger.debug(f"Downloaded {remote_path}")
+                    return True
+                else:
+                    self.logger.warning(f"Download failed for {remote_path}: {response.status_code}")
+                    return False
+            finally:
+                response.close()
         except Exception as e:
             self.logger.error(f"Download failed for {remote_path}: {e}")
             return False
@@ -477,8 +534,17 @@ class CloudSyncManager:
     def _read_remote_json(
         self, remote_file: str, memo_id: str, temp_suffix: str
     ) -> Optional[Dict[str, Any]]:
-        if self.sync_target.get_file_metadata(remote_file) is None:
+        metadata = self.sync_target.get_file_metadata(remote_file)
+        if metadata is None:
             return None
+
+        reported_size = metadata.get("size")
+        if isinstance(reported_size, int) and reported_size > MAX_REMOTE_FILE_SIZE:
+            raise _RemoteReadError(
+                f"Remote file is too large: {remote_file} "
+                f"({reported_size} bytes exceeds the "
+                f"{MAX_REMOTE_FILE_SIZE} byte limit)"
+            )
 
         remote_temp = self.sync_dir / f".remote-{memo_id}.{temp_suffix}"
         if not self.sync_target.download_file(remote_file, remote_temp):
@@ -486,6 +552,16 @@ class CloudSyncManager:
             raise _RemoteReadError(f"Failed to download remote file: {remote_file}")
 
         try:
+            # The reported size can be absent or wrong (e.g. a WebDAV HEAD
+            # without Content-Length reports 0), so verify the downloaded
+            # bytes before json.load materializes them.
+            downloaded_size = remote_temp.stat().st_size
+            if downloaded_size > MAX_REMOTE_FILE_SIZE:
+                raise _RemoteReadError(
+                    f"Remote file is too large: {remote_file} "
+                    f"({downloaded_size} bytes exceeds the "
+                    f"{MAX_REMOTE_FILE_SIZE} byte limit)"
+                )
             with open(remote_temp, "r", encoding="utf-8") as f:
                 loaded = json.load(f)
             if not isinstance(loaded, dict):
@@ -711,6 +787,19 @@ class CloudSyncManager:
                 local_file = self.sync_dir / f"{memo_id}.json"
 
                 if self.sync_target.download_file(remote_file, local_file):
+                    # Verify the fetched size before json.load materializes
+                    # it: a custom target is not required to bound its own
+                    # downloads, so the manager enforces the limit itself.
+                    local_size = local_file.stat().st_size
+                    if local_size > MAX_REMOTE_FILE_SIZE:
+                        self.logger.error(
+                            f"Skipping oversized remote memo file {remote_file}: "
+                            f"{local_size} bytes exceeds the "
+                            f"{MAX_REMOTE_FILE_SIZE} byte limit"
+                        )
+                        local_file.unlink(missing_ok=True)
+                        continue
+
                     downloaded += 1
 
                     # Load and update local memo if needed
