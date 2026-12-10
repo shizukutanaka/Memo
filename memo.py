@@ -81,6 +81,43 @@ def _canonicalize_iso_timestamp(value: Optional[str]) -> Optional[str]:
     return parsed.astimezone(timezone.utc).isoformat()
 
 
+def _memo_timestamp_for_analysis(memo: Dict) -> Optional[datetime]:
+    """Interpret a memo's timestamp for statistics/analysis aggregation.
+
+    Returns an aware datetime, or None when the value cannot be
+    interpreted (missing, not a string, or unparseable). Naive values
+    are read as UTC, matching the sync layer's _parse_iso_timestamp
+    and the store's canonicalization of aware values to UTC. Callers
+    skip memos whose timestamp is None so that one bad value excludes
+    only its own memo instead of aborting the whole report.
+    """
+    value = memo.get("timestamp")
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        logging.getLogger(__name__).warning(
+            "Skipping memo %s with uninterpretable timestamp '%s'",
+            memo.get("id", "unknown"),
+            value,
+        )
+        return None
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        return parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+def _recent_memos(memos: List[Dict], cutoff_date: datetime) -> List[Dict]:
+    """Memos at or after cutoff_date, skipping uninterpretable timestamps."""
+    recent = []
+    for memo in memos:
+        parsed = _memo_timestamp_for_analysis(memo)
+        if parsed is not None and parsed >= cutoff_date:
+            recent.append(memo)
+    return recent
+
+
 class MemoValidationError(ValueError):
     """Raised when memo content fails validation."""
 
@@ -2297,7 +2334,7 @@ def generate_stats_report(store: MemoStore, days: int) -> Dict:
     """Generate a comprehensive statistics report."""
     memos = store.list_all(limit=0)
     cutoff_date = datetime.now(timezone.utc) - timedelta(days=days)
-    recent_memos = [m for m in memos if datetime.fromisoformat(m["timestamp"]) >= cutoff_date]
+    recent_memos = _recent_memos(memos, cutoff_date)
 
     stats: Dict[str, Any] = {
         "generated": datetime.now().isoformat(),
@@ -2325,8 +2362,11 @@ def generate_stats_report(store: MemoStore, days: int) -> Dict:
         status = memo.get("status", "active")
         stats["statuses"][status] = stats["statuses"].get(status, 0) + 1
 
-        # Time analysis
-        dt = datetime.fromisoformat(memo["timestamp"]).astimezone()
+        # Time analysis (recent memos always have an interpretable timestamp)
+        parsed = _memo_timestamp_for_analysis(memo)
+        if parsed is None:
+            continue
+        dt = parsed.astimezone()
         hour = str(dt.hour)
         day = dt.strftime("%A")
         stats["activity_by_hour"][hour] = stats["activity_by_hour"].get(hour, 0) + 1
@@ -2346,8 +2386,8 @@ def analyze_trends(store: MemoStore, days: int):
     # Daily trend
     daily_counts: Dict[str, int] = {}
     for memo in memos:
-        dt = datetime.fromisoformat(memo["timestamp"])
-        if dt >= cutoff_date:
+        dt = _memo_timestamp_for_analysis(memo)
+        if dt is not None and dt >= cutoff_date:
             date_key = dt.date().isoformat()
             daily_counts[date_key] = daily_counts.get(date_key, 0) + 1
 
@@ -2377,7 +2417,7 @@ def analyze_habits(store: MemoStore, days: int):
     """Analyze user habits and patterns."""
     memos = store.list_all(limit=0)
     cutoff_date = datetime.now(timezone.utc) - timedelta(days=days)
-    recent_memos = [m for m in memos if datetime.fromisoformat(m["timestamp"]) >= cutoff_date]
+    recent_memos = _recent_memos(memos, cutoff_date)
 
     print(f"\nHabit Analysis (last {days} days)")
     print("=" * 50)
@@ -2389,7 +2429,10 @@ def analyze_habits(store: MemoStore, days: int):
     # Time patterns
     morning = evening = afternoon = night = 0
     for memo in recent_memos:
-        hour = datetime.fromisoformat(memo["timestamp"]).astimezone().hour
+        parsed = _memo_timestamp_for_analysis(memo)
+        if parsed is None:
+            continue
+        hour = parsed.astimezone().hour
         if 5 <= hour < 12:
             morning += 1
         elif 12 <= hour < 17:
@@ -2409,8 +2452,9 @@ def analyze_habits(store: MemoStore, days: int):
     # Consistency score
     dates_with_memos = set()
     for memo in recent_memos:
-        dt = datetime.fromisoformat(memo["timestamp"])
-        dates_with_memos.add(dt.date())
+        dt = _memo_timestamp_for_analysis(memo)
+        if dt is not None:
+            dates_with_memos.add(dt.date())
 
     consistency = len(dates_with_memos) / days * 100
     print(f"\nConsistency score: {consistency:.1f}%")
@@ -2468,7 +2512,7 @@ def analyze_productivity(store: MemoStore, days: int):
     """Analyze productivity patterns."""
     memos = store.list_all(limit=0)
     cutoff_date = datetime.now(timezone.utc) - timedelta(days=days)
-    recent_memos = [m for m in memos if datetime.fromisoformat(m["timestamp"]) >= cutoff_date]
+    recent_memos = _recent_memos(memos, cutoff_date)
 
     print(f"\nProductivity Analysis (last {days} days)")
     print("=" * 50)
@@ -2480,7 +2524,9 @@ def analyze_productivity(store: MemoStore, days: int):
     # Words per day
     words_by_date: Dict[str, int] = {}
     for memo in recent_memos:
-        dt = datetime.fromisoformat(memo["timestamp"])
+        dt = _memo_timestamp_for_analysis(memo)
+        if dt is None:
+            continue
         date_key = dt.date().isoformat()
         words = len(memo["text"].split())
         words_by_date[date_key] = words_by_date.get(date_key, 0) + words
@@ -2974,7 +3020,7 @@ def show_statistics(store: MemoStore, days: int, use_color: bool = True):
         return
 
     cutoff_date = datetime.now(timezone.utc) - timedelta(days=days)
-    recent_memos = [m for m in memos if datetime.fromisoformat(m["timestamp"]) >= cutoff_date]
+    recent_memos = _recent_memos(memos, cutoff_date)
 
     print(f"\n{c_header}{c_bold}Memo Statistics (last {days} days){c_reset}")
     print("=" * 50)
@@ -3004,7 +3050,10 @@ def show_statistics(store: MemoStore, days: int, use_color: bool = True):
             all_tags.extend(memo.get("tags", []))
             word_counts.append(len(memo["text"].split()))
             char_counts.append(len(memo["text"]))
-            dt = datetime.fromisoformat(memo["timestamp"]).astimezone()
+            parsed = _memo_timestamp_for_analysis(memo)
+            if parsed is None:
+                continue
+            dt = parsed.astimezone()
             hours[dt.hour] += 1
             days_of_week[dt.strftime("%A")] += 1
             categories[memo.get("category", "default")] += 1
