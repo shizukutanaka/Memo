@@ -2,9 +2,16 @@
 """Advanced search functionality for memos."""
 
 import re
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Optional, Callable
 import logging
+
+
+def _as_utc_for_search(value: datetime) -> datetime:
+    """Interpret naive datetimes as UTC and normalize aware datetimes to UTC."""
+    if value.tzinfo is None or value.utcoffset() is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
 
 
 class SearchFilter:
@@ -159,16 +166,41 @@ class AdvancedSearch:
             self.logger.error(f"Failed to sort by {sort_by}: {e}")
             return memos
 
+    def _memo_timestamp_for_search(self, memo: Dict) -> Optional[datetime]:
+        """Interpret a memo timestamp for date-range comparison.
+
+        Naive values are read as UTC, matching cloud_sync._parse_iso_timestamp
+        and the analysis timestamp interpretation. Uninterpretable values skip
+        only their own memo.
+        """
+        value = memo.get('timestamp')
+        if not isinstance(value, str) or not value:
+            self.logger.warning(
+                "Skipping memo %s with uninterpretable timestamp '%s'",
+                memo.get('id', 'unknown'),
+                value,
+            )
+            return None
+        try:
+            parsed = datetime.fromisoformat(value)
+        except ValueError:
+            self.logger.warning(
+                "Skipping memo %s with uninterpretable timestamp '%s'",
+                memo.get('id', 'unknown'),
+                value,
+            )
+            return None
+        return _as_utc_for_search(parsed)
+
     def search_by_date_range(self, memos: List[Dict], start_date: datetime, end_date: datetime) -> List[Dict]:
         """Search memos within date range."""
+        start = _as_utc_for_search(start_date)
+        end = _as_utc_for_search(end_date)
         results = []
         for memo in memos:
-            try:
-                memo_date = datetime.fromisoformat(memo['timestamp'])
-                if start_date <= memo_date <= end_date:
-                    results.append(memo)
-            except (KeyError, ValueError):
-                continue
+            memo_date = self._memo_timestamp_for_search(memo)
+            if memo_date is not None and start <= memo_date <= end:
+                results.append(memo)
         return results
 
     def search_by_tags(self, memos: List[Dict], tags: List[str], match_all: bool = False) -> List[Dict]:
