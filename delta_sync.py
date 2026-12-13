@@ -3,6 +3,7 @@
 
 import hashlib
 import json
+import math
 import zlib
 import difflib
 from typing import Dict, List, Any, Optional, Tuple
@@ -11,6 +12,17 @@ from datetime import datetime, timezone
 import logging
 
 logger = logging.getLogger(__name__)
+
+
+# Compressed deltas arrive from a sync peer, so their small compressed size
+# says nothing about how much memory they will occupy after expansion. Bound
+# expansion at 32 MiB, the same whole-dataset materialization scale as
+# cloud_sync.MAX_REMOTE_FILE_SIZE, and refuse oversized payloads instead of
+# silently truncating them. A delta batch carries changes for a personal memo
+# collection, so legitimate batches remain far below this limit.
+MAX_DECOMPRESSED_SIZE = 32 * 1024 * 1024
+
+_DECOMPRESS_CHUNK_SIZE = 64 * 1024
 
 
 class DeltaEntry:
@@ -222,6 +234,69 @@ class DeltaCompression:
         return compressed
 
     @staticmethod
+    def _decompress_bounded(compressed: bytes) -> Optional[bytes]:
+        """Decompress while counting output, returning None past the limit."""
+        decompressor = zlib.decompressobj()
+        parts = []
+        total = 0
+
+        for offset in range(0, len(compressed), _DECOMPRESS_CHUNK_SIZE):
+            block = compressed[offset:offset + _DECOMPRESS_CHUNK_SIZE]
+            while block and not decompressor.eof:
+                allowance = MAX_DECOMPRESSED_SIZE - total + 1
+                piece = decompressor.decompress(
+                    block, min(_DECOMPRESS_CHUNK_SIZE, allowance)
+                )
+                total += len(piece)
+                if total > MAX_DECOMPRESSED_SIZE:
+                    logger.error(
+                        f"Decompressed deltas exceed the "
+                        f"{MAX_DECOMPRESSED_SIZE} byte limit"
+                    )
+                    return None
+                parts.append(piece)
+                block = decompressor.unconsumed_tail
+            if decompressor.eof:
+                break
+
+        if not decompressor.eof:
+            raise zlib.error("incomplete compressed delta data")
+
+        tail = decompressor.flush()
+        total += len(tail)
+        if total > MAX_DECOMPRESSED_SIZE:
+            logger.error(
+                f"Decompressed deltas exceed the "
+                f"{MAX_DECOMPRESSED_SIZE} byte limit"
+            )
+            return None
+        parts.append(tail)
+        return b"".join(parts)
+
+    @staticmethod
+    def _validate_delta_entry(entry: Any) -> Optional[str]:
+        """Return why a decoded delta entry is invalid, or None if valid."""
+        if not isinstance(entry, dict):
+            return "entry is not a dict"
+        if not isinstance(entry.get("memo_id"), str):
+            return "memo_id is missing or is not a string"
+        if not isinstance(entry.get("operation"), str):
+            return "operation is missing or is not a string"
+        if "data" in entry and not isinstance(entry["data"], dict):
+            return "data is not a dict"
+        if "timestamp" in entry and entry["timestamp"] is not None:
+            timestamp = entry["timestamp"]
+            if isinstance(timestamp, bool) or not isinstance(timestamp, (int, float)):
+                return "timestamp is not a finite number"
+            try:
+                finite_timestamp = math.isfinite(timestamp)
+            except OverflowError:
+                finite_timestamp = False
+            if not finite_timestamp:
+                return "timestamp is not a finite number"
+        return None
+
+    @staticmethod
     def decompress_deltas(compressed: bytes) -> List[DeltaEntry]:
         """
         Decompress deltas.
@@ -233,13 +308,29 @@ class DeltaCompression:
             List of deltas
         """
         try:
-            data = zlib.decompress(compressed)
+            data = DeltaCompression._decompress_bounded(compressed)
+            if data is None:
+                return []
             deltas_data = json.loads(data.decode())
-            return [DeltaEntry.from_dict(d) for d in deltas_data]
-
         except Exception as e:
             logger.error(f"Failed to decompress deltas: {e}")
             return []
+
+        if not isinstance(deltas_data, list):
+            logger.error("Failed to decompress deltas: top-level value is not a list")
+            return []
+
+        deltas = []
+        for index, entry in enumerate(deltas_data):
+            invalid_reason = DeltaCompression._validate_delta_entry(entry)
+            if invalid_reason is not None:
+                logger.warning(
+                    f"Skipping invalid delta entry at index {index}: "
+                    f"{invalid_reason}"
+                )
+                continue
+            deltas.append(DeltaEntry.from_dict(entry))
+        return deltas
 
     @staticmethod
     def get_compression_ratio(original_size: int, compressed_size: int) -> float:
