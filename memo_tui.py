@@ -14,12 +14,25 @@ Usage:
     python memo_tui.py
 """
 
+import sys
 from pathlib import Path
 from typing import Dict, List, Optional
 
 try:
     from rich.console import Console
+    from rich.panel import Panel
+    from rich.table import Table
     from rich.text import Text
+
+    RICH_AVAILABLE = True
+except ImportError:
+    Console = None  # type: ignore[assignment]
+    Panel = None  # type: ignore[assignment]
+    Table = None  # type: ignore[assignment]
+    Text = None  # type: ignore[assignment]
+    RICH_AVAILABLE = False
+
+try:
     from textual.app import ComposeResult
     from textual.binding import Binding
     from textual.containers import Container, Horizontal, ScrollableContainer, Vertical
@@ -41,69 +54,68 @@ except ImportError:
 
 from memo import MemoStore
 
+if TEXTUAL_AVAILABLE:
 
-class MemoItem(ListItem):
-    """A listview item representing a single memo."""
+    class MemoItem(ListItem):
+        """A listview item representing a single memo."""
 
-    def __init__(self, memo: Dict, *args, **kwargs):
-        self.memo = memo
-        content_preview = memo.get("content", "")[:60].replace("\n", " ")
-        label = f"[{memo.get('status', 'unknown')}] {content_preview}"
-        super().__init__(label, *args, **kwargs)
+        def __init__(self, memo: Dict, *args, **kwargs):
+            self.memo = memo
+            content_preview = memo.get("content", "")[:60].replace("\n", " ")
+            label = f"[{memo.get('status', 'unknown')}] {content_preview}"
+            super().__init__(label, *args, **kwargs)
 
+    class MemoListView(ListView):
+        """Custom ListView for displaying memos with better formatting."""
 
-class MemoListView(ListView):
-    """Custom ListView for displaying memos with better formatting."""
+        def __init__(self, memos: List[Dict], *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.memos = memos
 
-    def __init__(self, memos: List[Dict], *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.memos = memos
+        def render_item(self, item: MemoItem) -> Text:
+            """Render a memo item with rich text formatting."""
+            memo = item.memo
+            status_color = {
+                "active": "green",
+                "archived": "yellow",
+                "deleted": "red",
+            }.get(memo.get("status"), "white")
 
-    def render_item(self, item: MemoItem) -> Text:
-        """Render a memo item with rich text formatting."""
-        memo = item.memo
-        status_color = {
-            "active": "green",
-            "archived": "yellow",
-            "deleted": "red",
-        }.get(memo.get("status"), "white")
+            tags = memo.get("tags", [])
+            tags_str = f" [{', '.join(tags)}]" if tags else ""
 
-        tags = memo.get("tags", [])
-        tags_str = f" [{', '.join(tags)}]" if tags else ""
+            content = memo.get("content", "")[:50].replace("\n", " ")
+            memo_id = memo.get("id", "")[:8]
 
-        content = memo.get("content", "")[:50].replace("\n", " ")
-        memo_id = memo.get("id", "")[:8]
+            return Text.assemble(
+                (f"[{memo.get('status', '?'):<6}] ", status_color),
+                content,
+                tags_str,
+                f" ({memo_id})",
+            )
 
-        return Text.assemble(
-            (f"[{memo.get('status', '?'):<6}] ", status_color),
-            content,
-            tags_str,
-            f" ({memo_id})",
-        )
+    class SearchWidget(Static):
+        """Interactive search widget."""
 
-
-class SearchWidget(Static):
-    """Interactive search widget."""
-
-    def compose(self) -> ComposeResult:
-        yield Label("Search Memos:")
-        yield Input(id="search_input", placeholder="Enter search query...")
-        yield Label("Filter by Tag:")
-        yield Input(id="tag_input", placeholder="Enter tag to filter...")
+        def compose(self) -> ComposeResult:
+            yield Label("Search Memos:")
+            yield Input(id="search_input", placeholder="Enter search query...")
+            yield Label("Filter by Tag:")
+            yield Input(id="tag_input", placeholder="Enter tag to filter...")
 
 
 class MemoViewerApp:
     """Terminal UI application for memo management using Textual."""
 
     def __init__(self, data_file: Optional[Path] = None):
-        if not TEXTUAL_AVAILABLE:
-            raise ImportError(
-                "Textual framework not installed. "
-                "Install with: pip install -r requirements-dev.txt"
-            )
-
         self.store = MemoStore(data_file=data_file)
-        self.console = Console()
+        self.console = Console() if RICH_AVAILABLE else None
+
+    def _print(self, message: str = "") -> None:
+        if self.console is not None:
+            self.console.print(message)
+        else:
+            print(message)
 
     def display_memo(self, memo: Dict) -> None:
         """Display a memo with formatting."""
@@ -127,38 +139,45 @@ class MemoViewerApp:
         except (ValueError, AttributeError):
             created_str = str(created)
 
+        fields = [
+            ("ID", id_str),
+            ("Status", status),
+            ("Category", category),
+            ("Priority", str(priority)),
+            ("Created", created_str),
+            ("Tags", ", ".join(tags) if tags else "(none)"),
+        ]
+
+        if self.console is None:
+            print("Memo Details")
+            for field, value in fields:
+                print(f"{field}: {value}")
+            print("\nContent:\n")
+            print(content)
+            return
+
         # Print with rich formatting
-        from rich.console import Console
-        from rich.panel import Panel
-        from rich.table import Table
-
-        console = Console()
-
         # Create info table
         table = Table(title="Memo Details")
         table.add_column("Field", style="cyan")
         table.add_column("Value", style="green")
 
-        table.add_row("ID", id_str)
-        table.add_row("Status", status)
-        table.add_row("Category", category)
-        table.add_row("Priority", str(priority))
-        table.add_row("Created", created_str)
-        table.add_row("Tags", ", ".join(tags) if tags else "(none)")
+        for field, value in fields:
+            table.add_row(field, value)
 
-        console.print(table)
-        console.print("\n[bold]Content:[/bold]\n")
-        console.print(Panel(content, border_style="blue"))
+        self.console.print(table)
+        self.console.print("\n[bold]Content:[/bold]\n")
+        self.console.print(Panel(content, border_style="blue"))
 
     def search_and_display(self, query: str) -> None:
         """Search for memos and display results."""
         results = self.store.search(query)
 
         if not results:
-            self.console.print(f"[yellow]No memos found for: {query}[/yellow]")
+            self._print(f"No memos found for: {query}")
             return
 
-        self.console.print(f"\n[green]Found {len(results)} memo(s):[/green]\n")
+        self._print(f"\nFound {len(results)} memo(s):\n")
 
         for i, memo in enumerate(results, 1):
             content_preview = memo.get("content", "")[:60].replace("\n", " ")
@@ -180,13 +199,6 @@ class MemoViewerApp:
 
     def interactive_menu(self) -> None:
         """Display interactive menu for CLI-based interaction."""
-        from memo import print_error, print_success
-
-        if not print_success:
-            print_success = lambda x: print(f"[OK] {x}")
-        if not print_error:
-            print_error = lambda x: print(f"[ERROR] {x}")
-
         while True:
             print("\n" + "=" * 50)
             print("Memo Application - Interactive Menu")
@@ -206,14 +218,14 @@ class MemoViewerApp:
                     self.search_and_display(query)
 
             elif choice == "2":
-                results = self.store.search("")  # Get all memos
+                results = self.store.list_all(limit=10)  # Get all memos
                 if results:
-                    print(f"\n[green]Recent {min(10, len(results))} memos:[/green]\n")
-                    for memo in results[:10]:
+                    print(f"\nRecent {len(results)} memos:\n")
+                    for memo in results:
                         content = memo.get("content", "")[:50].replace("\n", " ")
                         print(f"- {content} ({memo.get('id', '')[:8]})")
                 else:
-                    print("[yellow]No memos found[/yellow]")
+                    print("No memos found")
 
             elif choice == "3":
                 text = input("Enter memo text: ").strip()
@@ -236,42 +248,40 @@ class MemoViewerApp:
                         print(f"  - {cat}")
                     cat = input("Select category: ").strip()
                     if cat:
-                        results = [m for m in self.store.list() if m.get("category") == cat]
-                        print(f"\n[green]Found {len(results)} memos in {cat}:[/green]")
+                        results = self.store.list_all(limit=0, category=cat)
+                        print(f"\nFound {len(results)} memos in {cat}:")
                         for memo in results[:10]:
                             content = memo.get("content", "")[:50]
                             print(f"- {content} ({memo.get('id', '')[:8]})")
                 else:
-                    print("[yellow]No categories found[/yellow]")
+                    print("No categories found")
 
             elif choice == "5":
                 print("Goodbye!")
                 break
 
             else:
-                print("[yellow]Invalid option[/yellow]")
+                print("Invalid option")
 
 
-def main():
+def main() -> int:
     """Main entry point for the TUI application."""
-    import sys
-
     if len(sys.argv) > 1 and sys.argv[1] == "--tui":
         # Use Textual if available, otherwise fallback to interactive menu
         if TEXTUAL_AVAILABLE:
             print("[INFO] Textual framework available - launching modern UI")
             # Future: Implement full Textual app here
-            app = MemoViewerApp()
-            app.interactive_menu()
         else:
             print("[INFO] Textual not installed - using interactive menu mode")
-            app = MemoViewerApp()
-            app.interactive_menu()
-    else:
-        # Fallback to interactive menu
-        app = MemoViewerApp()
+
+    # Fallback to interactive menu
+    app = MemoViewerApp()
+    try:
         app.interactive_menu()
+    except EOFError:
+        print("\nGoodbye!")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
