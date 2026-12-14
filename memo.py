@@ -3823,7 +3823,7 @@ def main():
 
     elif args.command == "interactive":
         # Launch interactive mode
-        from memo_interactive import main as interactive_main
+        from memo_tui import main as interactive_main
 
         return interactive_main()
 
