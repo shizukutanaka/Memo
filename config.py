@@ -2,6 +2,7 @@
 """Configuration management for memo application."""
 
 import json
+import memo_json
 import logging
 import math
 import os
@@ -40,7 +41,7 @@ class Config:
         if self.config_file.exists():
             try:
                 with self.config_file.open("r", encoding="utf-8") as f:
-                    config_data = json.load(f)
+                    config_data = memo_json.load(f)
                 if isinstance(config_data, dict):
                     return config_data
                 logger.warning("config.json top-level value is not an object, quarantining corrupt copy")
@@ -418,7 +419,7 @@ def validate_config_file(config_path: Path) -> bool:
     """Validate a configuration file without loading it."""
     try:
         with config_path.open("r", encoding="utf-8") as f:
-            config_data = json.load(f)
+            config_data = memo_json.load(f)
 
         if not isinstance(config_data, dict):
             print("Configuration validation failed: top-level JSON value must be an object")
@@ -449,7 +450,7 @@ if __name__ == "__main__":
             key, value = sys.argv[2], sys.argv[3]
             # Try to parse as JSON first, then as string
             try:
-                parsed_value = json.loads(value)
+                parsed_value = memo_json.loads(value)
             except json.JSONDecodeError:
                 parsed_value = value
 

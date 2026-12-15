@@ -3,6 +3,7 @@
 
 import hashlib
 import json
+import memo_json
 import math
 import zlib
 import difflib
@@ -92,7 +93,7 @@ class DeltaTracker:
         if self.state_file.exists():
             try:
                 with open(self.state_file, "r") as f:
-                    return json.load(f)
+                    return memo_json.load(f)
             except Exception as e:
                 logger.warning(f"Failed to load state: {e}")
 
@@ -311,7 +312,7 @@ class DeltaCompression:
             data = DeltaCompression._decompress_bounded(compressed)
             if data is None:
                 return []
-            deltas_data = json.loads(data.decode())
+            deltas_data = memo_json.loads(data.decode())
         except Exception as e:
             logger.error(f"Failed to decompress deltas: {e}")
             return []

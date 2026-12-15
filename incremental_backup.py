@@ -3,6 +3,7 @@
 
 import hashlib
 import json
+import memo_json
 import logging
 import shutil
 import sqlite3
@@ -93,7 +94,7 @@ class BackupMetadata:
         if self.metadata_file.exists():
             try:
                 with self.metadata_file.open("r", encoding="utf-8") as f:
-                    data = json.load(f)
+                    data = memo_json.load(f)
             except (json.JSONDecodeError, IOError):
                 logger.warning("Failed to load backup metadata, starting fresh")
             else:
@@ -121,7 +122,7 @@ class BackupMetadata:
         if self.checksums_file.exists():
             try:
                 with self.checksums_file.open("r", encoding="utf-8") as f:
-                    return json.load(f)
+                    return memo_json.load(f)
             except (json.JSONDecodeError, IOError):
                 logger.warning("Failed to load checksums, starting fresh")
 

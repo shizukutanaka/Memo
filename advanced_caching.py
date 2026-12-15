@@ -3,6 +3,7 @@
 
 import hashlib
 import json
+import memo_json
 import time
 import threading
 from typing import Dict, Any, Optional, List, Tuple, Callable
@@ -162,7 +163,7 @@ class L2Cache:
         if self.metadata_file.exists():
             try:
                 with open(self.metadata_file, "r") as f:
-                    return json.load(f)
+                    return memo_json.load(f)
             except Exception as e:
                 logger.warning(f"Failed to load cache metadata: {e}")
 

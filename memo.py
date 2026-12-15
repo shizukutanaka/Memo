@@ -21,6 +21,7 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any, Dict, Generator, Iterable, List, Optional, Tuple
 
+import memo_json
 from config import Config
 
 # Import improvement modules
@@ -1398,7 +1399,7 @@ class MemoStore:
 
         content = self.templates_file.read_bytes()
         try:
-            templates = json.loads(content.decode("utf-8"))
+            templates = memo_json.loads(content.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError):
             templates = None
 
@@ -1452,7 +1453,7 @@ class MemoStore:
             logger.warning("Recovered corrupt templates file: %s", self.templates_file)
 
         with self.templates_file.open("r", encoding="utf-8") as f:
-            return json.load(f)
+            return memo_json.load(f)
 
     def create_from_template(self, template_key: str, variables: Dict[str, str]) -> Optional[Dict]:
         """Create a memo from a template."""
@@ -2864,7 +2865,7 @@ def import_memos(
     with open(file_path, "r", encoding="utf-8-sig", newline="") as f:
         if format_type == "json":
             try:
-                data = json.load(f)
+                data = memo_json.load(f)
             except json.JSONDecodeError as exc:
                 raise ValidationError(
                     "Invalid JSON import file",

@@ -42,6 +42,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+import memo_json
+
 
 class _RemoteReadError(Exception):
     pass
@@ -455,7 +457,7 @@ class CloudSyncManager:
         try:
             if self.metadata_file.exists():
                 with open(self.metadata_file, "r") as f:
-                    data = json.load(f)
+                    data = memo_json.load(f)
                     return {k: SyncMetadata(**v) for k, v in data.items()}
         except Exception as e:
             self.logger.warning(f"Failed to load metadata: {e}")
@@ -563,10 +565,15 @@ class CloudSyncManager:
                     f"{MAX_REMOTE_FILE_SIZE} byte limit)"
                 )
             with open(remote_temp, "r", encoding="utf-8") as f:
-                loaded = json.load(f)
+                loaded = memo_json.load(f)
             if not isinstance(loaded, dict):
                 raise ValueError("remote JSON is not an object")
             return loaded
+        except json.JSONDecodeError as e:
+            raise _RemoteReadError(
+                f"Invalid JSON in remote file: {remote_file}: "
+                f"{e.msg} at line {e.lineno} column {e.colno}"
+            ) from e
         except (OSError, ValueError) as e:
             raise _RemoteReadError(
                 f"Failed to read remote file: {remote_file}"
@@ -805,7 +812,7 @@ class CloudSyncManager:
                     # Load and update local memo if needed
                     try:
                         with open(local_file, "r", encoding="utf-8") as f:
-                            remote_memo = json.load(f)
+                            remote_memo = memo_json.load(f)
 
                         remote_time = self._parse_iso_timestamp(remote_memo.get("updated_at"))
                         tombstone = tombstones.get(memo_id)

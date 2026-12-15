@@ -148,7 +148,7 @@ jobs:
     # ever run with --exit-zero, i.e. it measured nothing; the shipped
     # set is clean at -ll and is enforced here.
     - name: Security check with Bandit
-      run: bandit memo.py memo_api.py config.py memo_enhanced_utils.py memo_errors.py memo_integrity.py memo_performance.py memo_security.py -ll
+      run: bandit memo.py memo_api.py memo_json.py config.py memo_enhanced_utils.py memo_errors.py memo_integrity.py memo_performance.py memo_security.py -ll
 
     # Safety 3.x requires an account/API key and its `check` command
     # errors out (exit 64), so that gate also measured nothing.

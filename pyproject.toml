@@ -93,6 +93,7 @@ line_length = 100
 py-modules = [
   "memo",
   "memo_api",
+  "memo_json",
   "config",
   "memo_enhanced_utils",
   "memo_errors",

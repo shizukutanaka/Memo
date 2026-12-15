@@ -17,6 +17,7 @@ import hashlib
 import hmac
 import io
 import json
+import memo_json
 import logging
 from logging.handlers import RotatingFileHandler
 import os
@@ -1773,7 +1774,7 @@ class MaintenanceService:
         manifest: Dict[str, Any] = {}
         if manifest_path.exists():
             try:
-                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                manifest = memo_json.loads(manifest_path.read_text(encoding="utf-8"))
             except (OSError, json.JSONDecodeError):
                 return False
             try:
@@ -2182,7 +2183,7 @@ class MemoSystemCLI:
 
         try:
             with open(self.config.session_file, "r", encoding="utf-8") as fh:
-                session = json.load(fh)
+                session = memo_json.load(fh)
         except (OSError, json.JSONDecodeError):
             self._clear_session(reason="decode_error")
             return
@@ -2397,7 +2398,7 @@ class MemoSystemCLI:
 
         try:
             with open(self.config.session_file, "r", encoding="utf-8") as fh:
-                session = json.load(fh)
+                session = memo_json.load(fh)
         except (OSError, json.JSONDecodeError):
             self._clear_session(reason="logout_decode_error")
             print(_("logout_success"))
@@ -2980,7 +2981,7 @@ class MemoSystemCLI:
         manifest: Dict[str, Any] = {}
         if manifest_path.exists():
             with suppress(json.JSONDecodeError, OSError):
-                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                manifest = memo_json.loads(manifest_path.read_text(encoding="utf-8"))
 
         backup_path: Optional[Path] = None
         if existing_key:
@@ -3047,7 +3048,7 @@ class MemoSystemCLI:
             return
 
         try:
-            signature_data = json.loads(signature_path.read_text(encoding="utf-8"))
+            signature_data = memo_json.loads(signature_path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
             print(_("verify_signature_read_error", file=str(signature_path), error=str(exc)))
             return
@@ -3091,7 +3092,7 @@ class MemoSystemCLI:
         manifest: Dict[str, Any] = {}
         if manifest_path.exists():
             with suppress(json.JSONDecodeError, OSError):
-                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                manifest = memo_json.loads(manifest_path.read_text(encoding="utf-8"))
 
         records = []
         for file in backups:
@@ -3170,7 +3171,7 @@ class MemoSystemCLI:
         expected_digest: Optional[str] = None
         if manifest_path.exists():
             with suppress(json.JSONDecodeError, OSError):
-                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                manifest = memo_json.loads(manifest_path.read_text(encoding="utf-8"))
                 expected_digest = manifest.get(str(backup_file), {}).get("sha256")
 
         actual_digest = hashlib.sha256(backup_bytes).hexdigest()
@@ -3251,7 +3252,7 @@ class MemoSystemCLI:
         manifest: Dict[str, Any] = {}
         try:
             if manifest_path.exists():
-                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                manifest = memo_json.loads(manifest_path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
             print(_("verify_key_backups_manifest_invalid", error=str(exc)))
             return

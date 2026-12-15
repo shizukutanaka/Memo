@@ -7,6 +7,7 @@ Based on JSON translation files in locales directory.
 """
 
 import json
+import memo_json
 import os
 from pathlib import Path
 from typing import Dict, Any, Optional
@@ -76,7 +77,7 @@ class I18N:
                 language_code = file_path.stem.lower()
                 try:
                     with open(file_path, 'r', encoding='utf-8') as fh:
-                        payload = json.load(fh)
+                        payload = memo_json.load(fh)
                 except (OSError, json.JSONDecodeError):
                     continue
 
