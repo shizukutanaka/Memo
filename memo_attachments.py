@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Dict, List, Optional
 import logging
 import json
+import memo_json
 from datetime import datetime
 
 
@@ -93,7 +94,7 @@ class AttachmentManager:
 
         try:
             with open(self.index_file, 'r', encoding='utf-8') as f:
-                self.index = json.load(f)
+                self.index = memo_json.load(f)
         except Exception as e:
             self.logger.error(f"Failed to load attachment index: {e}")
 

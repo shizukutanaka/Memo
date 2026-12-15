@@ -8,6 +8,7 @@ AI integration, real-time sync, and analytics.
 
 import asyncio
 import json
+import memo_json
 import threading
 import time
 from collections import defaultdict
@@ -334,7 +335,7 @@ class BackupManager:
         try:
             # SECURITY FIX: Use JSON instead of pickle to prevent RCE
             with gzip.open(backup_file, 'rt', encoding='utf-8') as f:
-                return json.load(f)
+                return memo_json.load(f)
         except Exception as e:
             print(f"Restore failed: {e}")
             return None

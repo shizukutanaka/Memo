@@ -54,7 +54,7 @@ format:
 # and the bare environment-wide `pip-audit`.
 security:
 	bandit -r . -f json -o bandit-report.json || true
-	bandit memo.py memo_api.py config.py memo_enhanced_utils.py memo_errors.py memo_integrity.py memo_performance.py memo_security.py -ll
+	bandit memo.py memo_api.py memo_json.py config.py memo_enhanced_utils.py memo_errors.py memo_integrity.py memo_performance.py memo_security.py -ll
 	pip-audit -r requirements.txt -r requirements-dev.txt
 
 # Cleanup

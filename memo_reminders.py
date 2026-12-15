@@ -2,6 +2,7 @@
 """Reminder system for memos."""
 
 import json
+import memo_json
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -87,7 +88,7 @@ class ReminderManager:
 
         try:
             with open(self.reminders_file, 'r', encoding='utf-8') as f:
-                data = json.load(f)
+                data = memo_json.load(f)
                 self.reminders = [Reminder.from_dict(r) for r in data]
         except Exception as e:
             self.logger.error(f"Failed to load reminders: {e}")

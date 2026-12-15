@@ -2,6 +2,7 @@
 """Data integrity and validation for memo system."""
 
 import json
+import memo_json
 from pathlib import Path
 from typing import List, Dict, Tuple, Optional
 from datetime import datetime, timezone
@@ -50,7 +51,7 @@ class IntegrityChecker:
 
                     # Check JSON parsing
                     try:
-                        memo = json.loads(line)
+                        memo = memo_json.loads(line)
                     except json.JSONDecodeError as e:
                         self.issues.append({
                             'type': 'json_error',

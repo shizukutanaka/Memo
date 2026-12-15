@@ -2,6 +2,7 @@
 """Core memo storage and management functionality."""
 
 import json
+import memo_json
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -405,7 +406,7 @@ class MemoTemplate:
 
         try:
             content = self.templates_file.read_bytes()
-            loaded_templates = json.loads(content.decode('utf-8'))
+            loaded_templates = memo_json.loads(content.decode('utf-8'))
         except (json.JSONDecodeError, UnicodeDecodeError, OSError) as e:
             self.logger.warning(f"Failed to load templates: {e}")
             return self._recover_corrupt_templates()

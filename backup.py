@@ -2,6 +2,7 @@
 """Backup and sync functionality for memo application."""
 
 import json
+import memo_json
 import os
 import shutil
 import logging
@@ -147,7 +148,7 @@ class BackupManager:
                         f"{MAX_BACKUP_METADATA_SIZE} byte metadata limit"
                     )
                 chunks.append(chunk)
-        return json.loads(b"".join(chunks))
+        return memo_json.loads(b"".join(chunks))
 
     @staticmethod
     def _normalize_iso_datetime(value) -> Optional[str]:
@@ -1148,7 +1149,7 @@ class SyncManager:
 
         try:
             with self.sync_config_file.open("r", encoding="utf-8") as f:
-                parsed = json.load(f)
+                parsed = memo_json.load(f)
         except (IOError, json.JSONDecodeError):
             return None
 

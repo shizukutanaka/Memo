@@ -2,6 +2,7 @@
 """Version control and edit history for memos."""
 
 import json
+import memo_json
 import difflib
 from datetime import datetime, timezone
 from pathlib import Path
@@ -123,7 +124,7 @@ class VersionManager:
         for history_file in self.versions_dir.glob("*.json"):
             try:
                 with open(history_file, 'r', encoding='utf-8') as f:
-                    data = json.load(f)
+                    data = memo_json.load(f)
                     history = VersionHistory.from_dict(data)
                     self.histories[history.memo_id] = history
             except Exception as e:

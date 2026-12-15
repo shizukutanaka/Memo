@@ -8,6 +8,7 @@ SQLiteに移行することで、O(n)ファイル操作をO(1)またはO(log n)�
 """
 
 import json
+import memo_json
 import sqlite3
 import sys
 import os
@@ -96,7 +97,7 @@ class SQLiteMigrationTool:
             return None
 
         try:
-            return json.loads(line)
+            return memo_json.loads(line)
         except json.JSONDecodeError as e:
             self.logger.warning(f"JSON decode error: {e}, line: {line[:100]}...")
             return None
@@ -180,7 +181,7 @@ class SQLiteMigrationTool:
 
         try:
             with open(templates_file, 'r', encoding='utf-8') as f:
-                templates_data = json.load(f)
+                templates_data = memo_json.load(f)
 
             for template_id, template_data in templates_data.items():
                 try:

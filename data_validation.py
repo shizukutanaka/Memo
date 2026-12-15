@@ -8,6 +8,7 @@ for enterprise-grade data protection.
 
 import hashlib
 import json
+import memo_json
 import logging
 import os
 import sqlite3
@@ -489,7 +490,7 @@ class DataValidator:
         """Validate JSON data"""
         if isinstance(value, str):
             try:
-                json.loads(value)
+                memo_json.loads(value)
             except json.JSONDecodeError as e:
                 return ValidationResult(
                     is_valid=False,
@@ -515,7 +516,7 @@ class DataValidator:
             try:
                 schema = constraints['schema']
                 if isinstance(value, str):
-                    data = json.loads(value)
+                    data = memo_json.loads(value)
                 else:
                     data = value
 
