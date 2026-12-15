@@ -79,7 +79,7 @@ if TEXTUAL_AVAILABLE:
                 "active": "green",
                 "archived": "yellow",
                 "deleted": "red",
-            }.get(memo.get("status"), "white")
+            }.get(memo.get("status", "unknown"), "white")
 
             tags = memo.get("tags", [])
             tags_str = f" [{', '.join(tags)}]" if tags else ""

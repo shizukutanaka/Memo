@@ -224,8 +224,8 @@ class AdvancedSearch:
 
     def search_recent(self, memos: List[Dict], hours: int = 24) -> List[Dict]:
         """Search memos from recent hours."""
-        cutoff = datetime.now() - timedelta(hours=hours)
-        return self.search_by_date_range(memos, cutoff, datetime.now())
+        now = datetime.now(timezone.utc)
+        return self.search_by_date_range(memos, now - timedelta(hours=hours), now)
 
     def search_by_pattern(self, memos: List[Dict], pattern: str, field: str = 'text') -> List[Dict]:
         """Search using regex pattern."""

@@ -786,9 +786,7 @@ class MemoStore:
             return []
 
         if regex:
-            return self._regex_search(
-                query, from_date, to_date, statuses, tags, case_sensitive
-            )
+            return self._regex_search(query, from_date, to_date, statuses, tags, case_sensitive)
 
         try:
             # The FTS5 trigram index cannot match one- or two-character queries.
@@ -1284,7 +1282,7 @@ class MemoStore:
                 batch_data = []
                 now = datetime.now(timezone.utc).isoformat()
 
-                validation_errors = (MemoValidationError,)
+                validation_errors: Tuple[type[Exception], ...] = (MemoValidationError,)
                 if IMPROVEMENTS_AVAILABLE:
                     validation_errors = (MemoValidationError, ValidationError)
 
@@ -1775,9 +1773,7 @@ class MemoStore:
 
                         if remove_lookup:
                             before_len = len(updated_tags)
-                            updated_tags = [
-                                tag for tag in updated_tags if tag not in remove_lookup
-                            ]
+                            updated_tags = [tag for tag in updated_tags if tag not in remove_lookup]
                             removed_total += before_len - len(updated_tags)
 
                         if add_tags:
@@ -2688,9 +2684,7 @@ def export_memos(memos: List[Dict], format_type: str) -> str:
             tags_str = " ".join(f"#{tag}" for tag in memo.get("tags", []))
             edited_dt = _export_edited(memo)
             edited_str = (
-                f" *(edited {edited_dt.strftime('%Y-%m-%d')})*"
-                if edited_dt is not None
-                else ""
+                f" *(edited {edited_dt.strftime('%Y-%m-%d')})*" if edited_dt is not None else ""
             )
 
             lines.append(f"\n## {local_dt.strftime('%Y-%m-%d %H:%M')}{edited_str}\n")
@@ -2868,10 +2862,7 @@ def import_memos(
             except json.JSONDecodeError as exc:
                 raise ValidationError(
                     "Invalid JSON import file",
-                    details=(
-                        f"{file_path}: {exc.msg} at line {exc.lineno} "
-                        f"column {exc.colno}"
-                    ),
+                    details=(f"{file_path}: {exc.msg} at line {exc.lineno} " f"column {exc.colno}"),
                     suggestion="Provide a valid JSON array of memo entries",
                 ) from exc
 
@@ -2887,16 +2878,12 @@ def import_memos(
 
             for index, item in enumerate(data, 1):
                 if not isinstance(item, dict):
-                    log_skipped_import(
-                        f"JSON entry {index}", "entry is not a memo object"
-                    )
+                    log_skipped_import(f"JSON entry {index}", "entry is not a memo object")
                     continue
 
                 text = valid_import_text(item.get("content"), item.get("text"))
                 if text is None:
-                    log_skipped_import(
-                        f"JSON entry {index}", "entry has no text field"
-                    )
+                    log_skipped_import(f"JSON entry {index}", "entry has no text field")
                     continue
 
                 raw_tags = item.get("tags", [])
@@ -2930,9 +2917,9 @@ def import_memos(
                 created_at = valid_iso_timestamp(
                     item.get("created_at"), item.get("created"), item.get("timestamp")
                 )
-                updated_at = valid_iso_timestamp(
-                    item.get("updated_at"), item.get("edited")
-                ) or created_at
+                updated_at = (
+                    valid_iso_timestamp(item.get("updated_at"), item.get("edited")) or created_at
+                )
 
                 if add_imported_memo(
                     f"JSON entry {index}",
@@ -2971,9 +2958,9 @@ def import_memos(
                     created_at = valid_iso_timestamp(
                         row.get("created_at"), row.get("created"), row.get("timestamp")
                     )
-                    updated_at = valid_iso_timestamp(
-                        row.get("updated_at"), row.get("edited")
-                    ) or created_at
+                    updated_at = (
+                        valid_iso_timestamp(row.get("updated_at"), row.get("edited")) or created_at
+                    )
                     if add_imported_memo(
                         source,
                         text,
@@ -3978,9 +3965,7 @@ def main():
                         if backup["label"]
                         else ""
                     )
-                    print(
-                        f"  {i}. {_sanitize_backup_display_name(backup['name'])}{label_str}"
-                    )
+                    print(f"  {i}. {_sanitize_backup_display_name(backup['name'])}{label_str}")
                     print(f"     Created: {backup['timestamp'].strftime('%Y-%m-%d %H:%M')}")
                     print(f"     Size: {size_kb:.1f} KB, Memos: {backup['memo_count']}")
 

@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
 """Test suite for FTS5 search functionality."""
 
-import pytest
-import sqlite3
-from pathlib import Path
+import os
+import subprocess
+import sys
 from datetime import datetime, timezone
+from pathlib import Path
+
+import pytest
+
 from memo import MemoStore
 
 
@@ -166,15 +170,25 @@ class TestSearchPerformance:
         # Should find multiple results
         assert len(results) >= 50
 
-    def test_search_limit_performance(self, test_db):
-        """Test that LIMIT clause prevents excessive results."""
+    def test_search_limit_performance(self, tmp_path):
+        """The store returns every hit and the CLI applies the requested limit in rank order."""
+        test_db = MemoStore(data_file=tmp_path / ".memo" / "memos.db")
         for i in range(150):
             test_db.add(f"Common word here {i}")
 
-        results = test_db.search("Common")
-
-        # Should be limited to 100
+        all_matches = test_db.search("Common")
+        assert len(all_matches) == 150
+        script = Path(__file__).with_name("memo.py")
+        output = subprocess.check_output(
+            [sys.executable, str(script), "search", "Common", "--limit", "100"],
+            env=dict(os.environ, HOME=str(tmp_path), USERPROFILE=str(tmp_path)),
+            text=True,
+        )
+        results = output.splitlines()
         assert len(results) <= 100
+        assert [line.split(" - ", 1)[1] for line in results] == [
+            memo["content"] for memo in all_matches[:100]
+        ]
 
 
 if __name__ == "__main__":

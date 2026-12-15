@@ -84,8 +84,7 @@ def _write_bounded_download(chunks, local_path: Path, logger: logging.Logger) ->
         raise
     if exceeded:
         logger.error(
-            f"Remote file exceeds the {MAX_REMOTE_FILE_SIZE} byte download "
-            f"limit: {local_path}"
+            f"Remote file exceeds the {MAX_REMOTE_FILE_SIZE} byte download " f"limit: {local_path}"
         )
         local_path.unlink(missing_ok=True)
         return False
@@ -238,9 +237,7 @@ class LocalSyncTarget(SyncTarget):
             }
         except Exception as e:
             self.logger.error(f"Get metadata failed for {remote_path}: {e}")
-            raise _RemoteReadError(
-                f"Failed to inspect remote file: {remote_path}"
-            ) from e
+            raise _RemoteReadError(f"Failed to inspect remote file: {remote_path}") from e
 
 
 class WebDAVSyncTarget(SyncTarget):
@@ -338,7 +335,9 @@ class WebDAVSyncTarget(SyncTarget):
                     self.logger.debug(f"Downloaded {remote_path}")
                     return True
                 else:
-                    self.logger.warning(f"Download failed for {remote_path}: {response.status_code}")
+                    self.logger.warning(
+                        f"Download failed for {remote_path}: {response.status_code}"
+                    )
                     return False
             finally:
                 response.close()
@@ -422,9 +421,7 @@ class WebDAVSyncTarget(SyncTarget):
             raise
         except Exception as e:
             self.logger.error(f"Get metadata failed for {remote_path}: {e}")
-            raise _RemoteReadError(
-                f"Failed to inspect remote file: {remote_path}"
-            ) from e
+            raise _RemoteReadError(f"Failed to inspect remote file: {remote_path}") from e
 
 
 class CloudSyncManager:
@@ -568,9 +565,7 @@ class CloudSyncManager:
                 raise ValueError("remote JSON is not an object")
             return loaded
         except (OSError, ValueError) as e:
-            raise _RemoteReadError(
-                f"Failed to read remote file: {remote_file}"
-            ) from e
+            raise _RemoteReadError(f"Failed to read remote file: {remote_file}") from e
         finally:
             remote_temp.unlink(missing_ok=True)
 
@@ -578,9 +573,7 @@ class CloudSyncManager:
         return self._read_remote_json(memo_file, memo_id, "memo.json")
 
     def _read_remote_tombstone(self, memo_id: str) -> Optional[Dict[str, Any]]:
-        return self._read_remote_json(
-            self._tombstone_file_path(memo_id), memo_id, "tombstone"
-        )
+        return self._read_remote_json(self._tombstone_file_path(memo_id), memo_id, "tombstone")
 
     def _write_remote_tombstone(self, memo_id: str, deleted_at: str) -> bool:
         tombstone_file = self._tombstone_file_path(memo_id)
@@ -637,13 +630,9 @@ class CloudSyncManager:
                 local_time = self._parse_iso_timestamp(memo.get("updated_at"))
                 remote_tombstone = self._read_remote_tombstone(memo_id)
                 if remote_tombstone:
-                    tombstone_time = self._parse_iso_timestamp(
-                        remote_tombstone.get("deleted_at")
-                    )
+                    tombstone_time = self._parse_iso_timestamp(remote_tombstone.get("deleted_at"))
                     if tombstone_time and (not local_time or tombstone_time >= local_time):
-                        self.logger.info(
-                            "Skipping push for %s: remote deletion is newer", memo_id
-                        )
+                        self.logger.info("Skipping push for %s: remote deletion is newer", memo_id)
                         continue
 
                 remote_memo = self._read_remote_memo(memo_file, memo_id)
@@ -712,9 +701,7 @@ class CloudSyncManager:
                 remote_tombstone = self._read_remote_tombstone(memo_id)
                 tombstone_ready = False
                 if remote_tombstone:
-                    tombstone_time = self._parse_iso_timestamp(
-                        remote_tombstone.get("deleted_at")
-                    )
+                    tombstone_time = self._parse_iso_timestamp(remote_tombstone.get("deleted_at"))
                     tombstone_ready = bool(tombstone_time and tombstone_time >= deletion_time)
 
                 if not tombstone_ready:
@@ -810,9 +797,7 @@ class CloudSyncManager:
                         remote_time = self._parse_iso_timestamp(remote_memo.get("updated_at"))
                         tombstone = tombstones.get(memo_id)
                         if tombstone:
-                            deletion_time = self._parse_iso_timestamp(
-                                tombstone.get("deleted_at")
-                            )
+                            deletion_time = self._parse_iso_timestamp(tombstone.get("deleted_at"))
                             if deletion_time and (not remote_time or deletion_time >= remote_time):
                                 self.logger.debug(
                                     "Skipping stale remote memo %s: deletion is newer", memo_id
@@ -823,9 +808,7 @@ class CloudSyncManager:
                         # Check for conflicts based on timestamp
                         local_memo = self.store.get_by_id(memo_id)
                         if local_memo:
-                            local_time = self._parse_iso_timestamp(
-                                local_memo.get("updated_at")
-                            )
+                            local_time = self._parse_iso_timestamp(local_memo.get("updated_at"))
 
                             remote_wins = False
                             if local_time and remote_time:
@@ -853,12 +836,8 @@ class CloudSyncManager:
                                 if synced_memo:
                                     updated += 1
                                     self.metadata[memo_id] = SyncMetadata(
-                                        checksum=self._get_checksum(
-                                            synced_memo["content"]
-                                        ),
-                                        last_sync_time=datetime.now(
-                                            timezone.utc
-                                        ).isoformat(),
+                                        checksum=self._get_checksum(synced_memo["content"]),
+                                        last_sync_time=datetime.now(timezone.utc).isoformat(),
                                     )
 
                         else:
